@@ -514,7 +514,7 @@ function activate(api: Desktop) {
   const offCommand = installCouncilCommand(
     (cmd) => {
       const projectCwd = activeProjectCwd();
-      if (cmd.prompt && !cmd.custom) {
+      if (cmd.immediate && cmd.prompt && !cmd.custom) {
         open({
           convenePrompt: cmd.prompt,
           conveneProtocol: cmd.protocol,
@@ -523,7 +523,7 @@ function activate(api: Desktop) {
         });
       } else {
         open({
-          newCouncil: true,
+          althingMode: true,
           commandTopic: cmd.prompt,
           conveneProtocol: cmd.protocol,
           conveneExpertCount: cmd.expertCount,
@@ -532,9 +532,9 @@ function activate(api: Desktop) {
         });
       }
     },
-    (instant) =>
-      instant
-        ? translate("Press Enter to convene council", "回车直接召开议会")
+    (hasTopic) =>
+      hasTopic
+        ? translate("Enter Althing Mode", "进入议事厅模式")
         : translate("Start a council", "发起会议"),
     {
       mount: (node) => api.dom.mount(node, document.body, "append"),

@@ -15,6 +15,7 @@ export type Destination = {
   topicId?: string;
   projectCwd?: string;
   newCouncil?: boolean;
+  althingMode?: boolean;
   commandTopic?: string;
   convenePrompt?: string;
   conveneProtocol?: "council-standard" | "adversarial-debate" | "rapid-panel";

@@ -672,7 +672,7 @@ test("edit an existing roster, add collaboration defaults, choose roles and save
   }
 });
 
-test("instant convene gracefully falls back to Quick Convene modal when no ready agents exist", async (t) => {
+test("instant convene gracefully falls back to Althing Mode with member config when no ready agents exist", async (t) => {
   dom(t);
   const h = mockUI(),
     root = document.createElement("div");
@@ -699,12 +699,15 @@ test("instant convene gracefully falls back to Quick Convene modal when no ready
       { target: { value: "Offline fallback check" } },
     );
     fireEvent.click(ui.getByRole("button", { name: "Convene" }));
-    const dialog = within(await eventually(() => ui.getByRole("dialog")));
+    await eventually(() =>
+      ui.getByRole("heading", { name: "Convene a council", level: 1 }),
+    );
     assert.equal(
-      (dialog.getByLabelText("Title") as HTMLTextAreaElement).value,
+      (ui.getByLabelText("Title") as HTMLTextAreaElement).value,
       "Offline fallback check",
     );
-    assert.match(dialog.getByRole("alert").textContent || "", /No ready CodexHost agents/);
+    await eventually(() => ui.getByRole("button", { name: "+ Add expert" }));
+    assert.match(ui.getByRole("alert").textContent || "", /No ready CodexHost agents/);
   } finally {
     dispose();
   }

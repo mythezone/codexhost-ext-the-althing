@@ -29,13 +29,13 @@ For a manual install, download **`the-althing.zip`** from the latest stable rele
 ## Quick Start
 
 ```text
-/althing Which transit corridor should we pilot after the last bus?
+Which transit corridor should we pilot after the last bus? /althing
 ```
 
-1. Enter `/althing <topic>` (single-line or multi-line) in Desktop or Web chat and press **Enter** or click **Send** — just like `/goal`, it dispatches straight to The Althing with zero modal forms. (Press `Tab` on `/alt` to autocomplete.)
-2. The Althing automatically detects your active project workspace, selects an optimal panel size and diverse ready CodexHost agents (using your Host collaboration defaults), assigns complementary topic-aware roles, and asks the chair to plan agendas and refine roles.
-3. Once planning finishes, the opening round starts automatically. Watch live progress on the Kickoff Card, click **Pause auto-dispatch** if you want to edit agendas first, or click **Configure roles & agents** anytime to tweak seats.
-4. For manual control up front, run bare `/althing`, `/althing --custom <topic>`, or click **+ New Council** to open the 1-screen Quick Convene modal (or use optional flags `--debate`, `--rapid`, `--experts 4`).
+1. Write your full topic (single-line or multi-line) in Desktop or Web chat, then append `/althing` (or start with `/althing <topic>`). Click the floating **/althing · Enter Althing Mode** button or press **Enter** / **Send** to enter **Althing Mode** directly with your entire brief carried in. (Press `Tab` on `/alt` at either end to autocomplete.)
+2. Inside **Althing Mode**, The Althing detects your active project workspace and displays the smart-allocated panel (ready CodexHost agents, models, thinking levels, and topic-tailored roles). Click **One-Click Convene** (`Cmd/Ctrl+Enter`) to launch immediately, or click **Configure members** right on the same screen to independently customize every seat, moderator, protocol, and agenda.
+3. Once launched, the chair plans agendas and refines roles, then automatically dispatches Round 1. Watch live progress on the Kickoff Card, click **Pause auto-dispatch** if you want to edit agendas first, or adjust seats anytime under **Configure roles & agents**.
+4. Power-user flags also work at either end: `--debate`, `--rapid`, `--experts 4`, `--custom` (pre-expands member setup), or `--now` (skips preview and convenes immediately).
 
 <a id="features"></a>
 
@@ -43,7 +43,7 @@ For a manual install, download **`the-althing.zip`** from the latest stable rele
 
 | Feature | What you can do |
 | --- | --- |
-| Direct `/althing` command | Send `/althing <topic>` (single- or multi-line) straight from chat like `/goal` to convene immediately — no 3-step wizard required. Supports `Tab` completion and optional `--debate`, `--rapid`, `--experts N`, `--custom` flags. |
+| Full-topic `/althing` & Althing Mode | Write your entire topic first and trigger `/althing` (leading or trailing, half- or full-width slash) to enter **Althing Mode** with **One-Click Convene** and inline **Configure members**. Supports `Tab` completion and `--debate`, `--rapid`, `--experts N`, `--custom`, `--now`. |
 | Smart seat, role & count allocation | Automatically chooses optimal panel size, diverse ready Host agents, defaults, and domain-tailored roles (further refined by the chair during planning), plus full manual control anytime. |
 | Auto-kickoff & live progress | Plans agendas and automatically dispatches Round 1 (toggleable in plugin settings or per-council Kickoff Card), tracks delegated threads, and lets you cancel or retry any run. |
 | Discussion protocols | Run a standard council, adversarial debate or rapid panel. Dispatch in parallel or in sequence and target a particular contribution for rebuttal. |

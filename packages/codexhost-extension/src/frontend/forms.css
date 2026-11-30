@@ -50,9 +50,17 @@ legend {font-weight:750;padding-inline:5px}
 .quick-convene button {min-height:42px;white-space:nowrap}
 .smart-preview {border:1px solid var(--line);border-radius:10px;padding:12px;margin-block:10px;background:var(--wash);min-width:0}
 .smart-preview-head {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.smart-preview-head select {min-height:34px;padding:4px 8px;font-size:.88rem}
 .seat-chips {display:flex;flex-wrap:wrap;gap:6px;margin-block:6px}
-.seat-chip {display:inline-flex;align-items:baseline;flex-wrap:wrap;gap:4px 6px;max-width:100%;padding:4px 9px;border-radius:8px;border:1px solid var(--line);background:var(--card);font-size:.84rem;overflow-wrap:anywhere}
+.seat-chip {display:inline-flex;align-items:baseline;flex-wrap:wrap;gap:4px 6px;max-width:100%;padding:5px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);font-size:.84rem;overflow-wrap:anywhere}
 .seat-chip small {color:var(--muted)}
+.seat-chip .seat-meta {color:var(--primary);font-weight:650}
+.althing-mode-stage {max-width:980px}
+.althing-mode-card {border-color:var(--ink)}
+.althing-mode-head {display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.althing-mode-head h1 {font-size:clamp(24px,2.5vw,34px);margin-top:6px}
+.althing-mode-actions {display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.althing-mode-actions .check {padding:2px 0;margin:0}
 .customize-drawer {margin-top:10px}
 .kickoff-card {border-left:5px solid var(--primary)}
 .kickoff-steps {display:flex;flex-wrap:wrap;gap:6px 14px;list-style:none;padding:0;margin:10px 0;font-size:.88rem}

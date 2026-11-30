@@ -676,31 +676,39 @@ for (const engine of [chromium, webkit]) {
       });
       const editor = page.locator("[data-composer-input]");
       const workspace = page.locator("[data-althing-web-workspace]");
-      // Prefix hint opens 1-screen Quick Convene dialog with zero bounds overflow
-      await editor.fill("/alt");
+      // Writing full topic FIRST then /alt -> tapping floating pill enters Althing Mode with topic carried in!
+      await editor.fill("通勤方案评估 /alt");
       await page.getByRole("button", { name: /\/althing/ }).tap();
-      await workspace.getByRole("dialog").waitFor();
+      await workspace
+        .getByRole("heading", { name: "Convene a council", level: 1 })
+        .waitFor();
       assert.equal(
         await workspace.getByLabel("Title", { exact: true }).inputValue(),
-        "",
+        "通勤方案评估",
       );
       assert.equal((await editor.innerText()).trim(), "");
-      const dialogBounds = await workspace
+      const modeBounds = await workspace
         .locator(".althing-ext-root")
         .evaluate(measureBounds, 375);
-      assert.deepEqual(dialogBounds.problems, []);
-      await workspace.getByLabel("Close", { exact: true }).tap();
+      assert.deepEqual(modeBounds.problems, []);
       await workspace.getByRole("button", { name: "Back to chat" }).tap();
       await workspace.waitFor({ state: "detached" });
 
-      // /althing <topic> + Enter directly convenes and opens the live Council page (no dialog!)
-      await editor.fill("/althing 通勤研究");
+      // Full topic + trailing /althing + Enter enters Althing Mode -> One-Click Convene launches live Council!
+      await editor.fill("通勤研究 /althing");
       await editor.press("Enter");
+      await workspace
+        .getByRole("heading", { name: "Convene a council", level: 1 })
+        .waitFor();
+      assert.equal(
+        await workspace.getByLabel("Title", { exact: true }).inputValue(),
+        "通勤研究",
+      );
+      assert.equal((await editor.innerText()).trim(), "");
+      await workspace.getByRole("button", { name: "One-Click Convene" }).tap();
       await workspace
         .getByRole("heading", { name: "通勤研究", level: 1 })
         .waitFor();
-      assert.equal(await workspace.getByRole("dialog").count(), 0);
-      assert.equal((await editor.innerText()).trim(), "");
       const liveBounds = await workspace
         .locator(".althing-ext-root")
         .evaluate(measureBounds, 375);
@@ -785,7 +793,7 @@ for (const engine of [chromium, webkit]) {
         .dispatchEvent("click");
       await page
         .locator("[data-althing-web-workspace]")
-        .getByRole("dialog")
+        .getByRole("heading", { name: "의회 회의 열기", level: 1 })
         .waitFor();
       assert.equal(await page.locator("[data-althing-web-workspace] .althing-ext-root").getAttribute("lang"),"ko");
 
@@ -953,11 +961,12 @@ test("chromium embedded Codex Desktop (26.1120): sidebar placement below New cha
   assert.equal(geometry.hasPinnedGroup, false);
   assert.ok(geometry.groupTop >= geometry.studyBarBottom - 1);
 
-  // Verify ProseMirror /althing floating pill sits cleanly above composer (outside composer root)
-  // and real Chromium click + Enter both work and clear ProseMirror cleanly.
+  // Verify ProseMirror supports typing the FULL topic FIRST then /althing,
+  // floating pill sits cleanly above composer (outside composer root),
+  // Enter enters Althing Mode, and One-Click Convene launches the live council.
   const pm = page.locator(".ProseMirror");
   await pm.click();
-  await page.keyboard.type("/althing 实测浏览器议会");
+  await page.keyboard.type("实测浏览器议会 /althing");
   const pill = page.locator("[data-althing-command]");
   await pill.waitFor();
   const pillInfo = await page.evaluate(() => {
@@ -969,18 +978,26 @@ test("chromium embedded Codex Desktop (26.1120): sidebar placement below New cha
       insideComposer: composer.contains(p),
       aboveComposer: pRect.bottom <= cRect.top + 1,
       visibleInViewport: pRect.top >= 0 && pRect.left >= 0 && pRect.width > 40,
+      text: p.textContent || "",
     };
   });
   assert.equal(pillInfo.insideComposer, false);
   assert.equal(pillInfo.aboveComposer, true);
   assert.equal(pillInfo.visibleInViewport, true);
+  assert.match(pillInfo.text, /进入议事厅模式/);
 
   await page.keyboard.press("Enter");
   const overlay = page.locator('[data-althing-owned="overlay"]');
   await overlay.waitFor();
-  await overlay.getByRole("heading", { name: "实测浏览器议会", level: 1 }).waitFor();
+  await overlay.getByRole("heading", { name: "开启议事厅会议", level: 1 }).waitFor();
+  assert.equal(await overlay.getByLabel("标题", { exact: true }).inputValue(), "实测浏览器议会");
   assert.equal(await page.evaluate(() => (window as any).__hostSawEnter), false);
   assert.equal((await pm.innerText()).trim(), "");
+  // Expand independent member config, then launch with One-Click Convene.
+  await overlay.getByRole("button", { name: "独立配置成员" }).click();
+  await overlay.getByRole("button", { name: "+ 添加专家" }).waitFor();
+  await overlay.getByRole("button", { name: "一键开启会议" }).click();
+  await overlay.getByRole("heading", { name: "实测浏览器议会", level: 1 }).waitFor();
   // Clicking native "新聊天" yields the overlay cleanly.
   await page.locator("#nav-new").click();
   await overlay.waitFor({ state: "detached" });

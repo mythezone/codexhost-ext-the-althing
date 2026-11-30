@@ -1,5 +1,5 @@
 import {
-  isCouncilCommandPrefix,
+  extractCouncilCommandPrefix,
   parseCouncilCommand,
   type CouncilProtocolId,
 } from "../shared/command";
@@ -19,6 +19,7 @@ const sendControl =
 export type CouncilLaunch = {
   prompt: string;
   custom: boolean;
+  immediate?: boolean;
   protocol?: CouncilProtocolId;
   expertCount?: number;
 };
@@ -39,7 +40,7 @@ function cleanText(raw: string): string {
 
 export function installCouncilCommand(
   launch: (command: CouncilLaunch) => void,
-  label: (instant: boolean) => string,
+  label: (hasTopic: boolean) => string,
   options: CouncilCommandOptions = {},
 ) {
   const button = document.createElement("button");
@@ -68,12 +69,11 @@ export function installCouncilCommand(
 
   function draft(editor: HTMLElement) {
     if (editor instanceof HTMLTextAreaElement)
-      return cleanText(editor.value).trim();
-    // Most drafts are ordinary chat. Only read layout-dependent text for a possible command.
+      return cleanText(editor.value);
+    // Most drafts are ordinary chat without slashes. Only read layout-dependent text when `/` or `／` is present.
     const raw = cleanText(editor.textContent ?? "");
-    const lead = raw.trimStart();
-    if (!lead.startsWith("/") && !lead.startsWith("／")) return "";
-    return cleanText(editor.innerText || raw).trim();
+    if (!raw.includes("/") && !raw.includes("／")) return "";
+    return cleanText(editor.innerText || raw);
   }
 
   function position() {
@@ -101,13 +101,14 @@ export function installCouncilCommand(
 
   function suggest(editor?: HTMLElement) {
     if (!editor || !editor.isConnected || composing) return hide();
-    const text = draft(editor);
-    const parsed = parseCouncilCommand(text);
-    const prefix = isCouncilCommandPrefix(text);
-    if (!text || (!parsed && !prefix)) return hide();
+    const raw = draft(editor);
+    if (!raw.trim()) return hide();
+    const parsed = parseCouncilCommand(raw);
+    const prefix = extractCouncilCommandPrefix(raw);
+    if (!parsed && !prefix) return hide();
     source = editor;
-    const instant = Boolean(parsed && parsed.prompt && !parsed.custom);
-    button.textContent = "/althing · " + label(instant);
+    const hasTopic = Boolean(parsed?.prompt || prefix?.prompt);
+    button.textContent = "/althing · " + label(hasTopic);
     // Mount outside [data-codex-composer-root] so we never trigger CodexHost's
     // composer MutationObserver or get clipped by overflow:hidden cards.
     if (!button.isConnected) {
@@ -217,11 +218,11 @@ export function installCouncilCommand(
           cancelable: true,
         }),
       );
-      if (draft(editor) === "") return;
+      if (draft(editor).trim() === "") return;
 
       // 2. ProseMirror (Codex Desktop Electron/Chromium) updates EditorState cleanly
       // via native selectAll + delete commands.
-      if (nativeDelete || draft(editor) === expectedText) {
+      if (nativeDelete || draft(editor).trim() === expectedText.trim()) {
         try {
           selectAllContent(editor);
           if (document.activeElement === editor) {
@@ -233,7 +234,7 @@ export function installCouncilCommand(
         }
       }
 
-      if (draft(editor) !== "") {
+      if (draft(editor).trim() !== "") {
         editor.textContent = "";
         editor.dispatchEvent(
           makeInputEvent("input", {
@@ -246,7 +247,7 @@ export function installCouncilCommand(
       return;
     }
 
-    // Replacing text (e.g. Tab autocomplete "/alt" -> "/althing "):
+    // Replacing text (e.g. Tab autocomplete "/alt" -> "/althing " or "<topic> /alt" -> "<topic> /althing"):
     const nativeInsert = editor.dispatchEvent(
       makeInputEvent("beforeinput", {
         inputType: "insertText",
@@ -255,9 +256,9 @@ export function installCouncilCommand(
         cancelable: true,
       }),
     );
-    if (draft(editor) === nextValue.trim()) return;
+    if (draft(editor).trim() === nextValue.trim()) return;
 
-    if (nativeInsert || draft(editor) === expectedText) {
+    if (nativeInsert || draft(editor).trim() === expectedText.trim()) {
       selectAllContent(editor);
       // ProseMirror handles ClipboardEvent("paste") cleanly through its own transaction.
       if (
@@ -279,7 +280,7 @@ export function installCouncilCommand(
           // Fall through to execCommand.
         }
       }
-      if (draft(editor) !== nextValue.trim()) {
+      if (draft(editor).trim() !== nextValue.trim()) {
         try {
           selectAllContent(editor);
           document.execCommand?.("insertText", false, nextValue);
@@ -287,7 +288,7 @@ export function installCouncilCommand(
           // Fall through to textContent fallback.
         }
       }
-      if (draft(editor) !== nextValue.trim()) {
+      if (draft(editor).trim() !== nextValue.trim()) {
         editor.textContent = nextValue;
         const end = document.createRange();
         end.selectNodeContents(editor);
@@ -310,18 +311,20 @@ export function installCouncilCommand(
     if (!editor || !editor.isConnected || composing) return;
     const text = draft(editor);
     const parsed = parseCouncilCommand(text);
-    if (!parsed && !(allowPrefix && isCouncilCommandPrefix(text))) return;
+    const prefix = allowPrefix ? extractCouncilCommandPrefix(text) : null;
+    if (!parsed && !prefix) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     try {
       replaceDraft(editor, "", text);
     } catch {
-      // Never let a host editor quirk block opening the council.
+      // Never let a host editor quirk block opening Althing Mode.
     }
     hide();
     launch({
-      prompt: parsed?.prompt ?? "",
+      prompt: parsed ? parsed.prompt : (prefix?.prompt ?? ""),
       custom: parsed?.custom ?? false,
+      ...(parsed?.immediate ? { immediate: true } : {}),
       ...(parsed?.protocol ? { protocol: parsed.protocol } : {}),
       ...(parsed?.expertCount ? { expertCount: parsed.expertCount } : {}),
     });
@@ -345,12 +348,22 @@ export function installCouncilCommand(
       !event.metaKey
     ) {
       const text = draft(editor);
-      const normalized = text.replace(/^／/, "/").toLowerCase();
-      if (isCouncilCommandPrefix(text) && normalized !== "/althing") {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        replaceDraft(editor, "/althing ", text);
-        suggest(editor);
+      const prefix = extractCouncilCommandPrefix(text);
+      if (prefix) {
+        const normalized = prefix.token.replace(/^／/, "/").toLowerCase();
+        const shouldComplete =
+          normalized !== "/althing" &&
+          (prefix.position === "leading" || normalized.length >= 2);
+        if (shouldComplete) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          const completed =
+            prefix.position === "leading"
+              ? "/althing "
+              : text.slice(0, prefix.start) + "/althing";
+          replaceDraft(editor, completed, text);
+          suggest(editor);
+        }
       }
       return;
     }

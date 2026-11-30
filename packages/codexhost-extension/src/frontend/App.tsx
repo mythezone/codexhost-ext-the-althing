@@ -79,6 +79,7 @@ function App({
     [convening, setConvening] = useState(false),
     lock = useRef(false),
     conveneSeq = useRef(0),
+    [navKey, bumpNav] = useReducer((n: number) => n + 1, 0),
     [version, refresh] = useReducer((n: number) => n + 1, 0);
   const locale = resolveLocale(hostLocale, settings.language);
   useLayoutEffect(() => {
@@ -90,6 +91,7 @@ function App({
   );
   const navigate = useCallback(
     (d: Destination) => {
+      bumpNav();
       startTransition(() => {
         go(d);
         setSnapshot((current) =>
@@ -158,14 +160,14 @@ function App({
               )
             : msg;
         go({
-          newCouncil: true,
+          althingMode: true,
           commandTopic: prompt,
           conveneProtocol: dest.conveneProtocol,
           conveneExpertCount: dest.conveneExpertCount,
           customSetup: true,
           projectCwd: dest.projectCwd || cwd,
         });
-        show(true);
+        show(false);
         setError(friendly);
       });
     return () => {
@@ -515,6 +517,23 @@ function App({
                   </div>
                 </main>
               )
+            ) : dest.althingMode && settingsReady ? (
+              <Wizard
+                key={
+                  "mode:" +
+                  navKey +
+                  ":" +
+                  (dest.commandTopic ?? "") +
+                  (dest.customSetup ? ":c" : "")
+                }
+                mode="page"
+                cwd={cwd}
+                commandTopic={dest.commandTopic}
+                initialProtocol={dest.conveneProtocol}
+                initialExpertCount={dest.conveneExpertCount}
+                initialCustom={!!dest.customSetup}
+                close={() => go({ projectCwd: cwd })}
+              />
             ) : (
               <Home
                 cards={cards}
@@ -532,9 +551,15 @@ function App({
                 create={() => show(true)}
               />
             )}
-            {wizard && settingsReady && (
+            {wizard && !dest.althingMode && settingsReady && (
               <Wizard
-                key={(dest.commandTopic ?? "") + (dest.customSetup ? ":c" : "")}
+                key={
+                  "modal:" +
+                  navKey +
+                  ":" +
+                  (dest.commandTopic ?? "") +
+                  (dest.customSetup ? ":c" : "")
+                }
                 cwd={cwd}
                 commandTopic={dest.newCouncil ? dest.commandTopic : undefined}
                 initialProtocol={dest.conveneProtocol}

@@ -122,17 +122,17 @@ test("Desktop classic entry coexists with thread tree, tracks geometry, yields t
     composer.innerHTML = "<textarea></textarea>";
     document.body.append(composer);
     const prompt = composer.querySelector("textarea")!;
-    prompt.value = "/althing Desktop meeting";
+    prompt.value = "Desktop meeting /althing";
     fireEvent.input(prompt);
     const hint = () =>
       document.querySelector("[data-althing-command]")?.textContent;
     assert.equal(composer.querySelector("[data-althing-command]"), null);
     for (const [language, title, command] of [
-      ["zh-CN", "议事厅", "回车直接召开议会"],
-      ["zh-HK", "議事廳", "Enter 直接召開議會"],
-      ["ja-JP", "評議会", "Enter で会議をすぐ開く"],
-      ["ko-KR", "의회", "Enter로 바로 회의 열기"],
-      ["en", "The Althing", "Press Enter to convene council"],
+      ["zh-CN", "议事厅", "进入议事厅模式"],
+      ["zh-HK", "議事廳", "進入議事廳模式"],
+      ["ja-JP", "評議会", "評議会モードを開く"],
+      ["ko-KR", "의회", "의회 모드 열기"],
+      ["en", "The Althing", "Enter Althing Mode"],
     ]) {
       for (const cb of h.languages) cb(language);
       await eventually(
@@ -144,15 +144,31 @@ test("Desktop classic entry coexists with thread tree, tracks geometry, yields t
     for (const cb of h.listeners) cb({ language: "ja" });
     await eventually(
       () =>
-        hint()?.endsWith("Enter で会議をすぐ開く") &&
+        hint()?.endsWith("評議会モードを開く") &&
         owned("group-header")?.textContent?.includes("評議会"),
     );
     for (const cb of h.listeners) cb({ language: "auto" });
-    await eventually(() => hint()?.endsWith("Press Enter to convene council"));
+    await eventually(() => hint()?.endsWith("Enter Althing Mode"));
     fireEvent.keyDown(prompt, { key: "Enter" });
     const commandOverlay = await eventually(() => owned("overlay"));
+    const commandUi = await eventually(() => query(commandOverlay));
     await eventually(() =>
-      query(commandOverlay).getByRole("heading", {
+      commandUi.getByRole("heading", {
+        name: "Convene a council",
+        level: 1,
+      }),
+    );
+    assert.equal(
+      (commandUi.getByLabelText("Title") as HTMLTextAreaElement).value,
+      "Desktop meeting",
+    );
+    fireEvent.click(
+      await eventually(() =>
+        commandUi.getByRole("button", { name: "One-Click Convene" }),
+      ),
+    );
+    await eventually(() =>
+      commandUi.getByRole("heading", {
         name: "Desktop meeting",
         level: 1,
       }),
@@ -477,29 +493,46 @@ test("Embedded Codex Desktop (26.1120): top entry sits below New chat & Bot abov
     await eventually(() => !owned("overlay"));
 
     // 6. ProseMirror composer WITH internal contenteditable="false" widget supports
-    //    floating command pill (outside [data-codex-composer-root]), fullwidth ／althing,
-    //    and intercepts Enter BEFORE CodexHost's document-capture keydown listener!
+    //    writing the FULL topic first + trailing ／althing, floating command pill
+    //    (outside [data-codex-composer-root]), intercepting Enter BEFORE CodexHost's
+    //    document-capture keydown listener, entering Althing Mode with One-Click Convene
+    //    and independent member configuration!
     const composer = document.querySelector("[data-codex-composer-root]")!;
     const pm = composer.querySelector<HTMLElement>(".ProseMirror")!;
     pm.innerHTML =
-      '<p>／althing 嵌入桌面兼容测试<span contenteditable="false"></span></p>';
+      '<p>嵌入桌面兼容测试 ／althing<span contenteditable="false"></span></p>';
     fireEvent.input(pm);
     const pill = await eventually(() =>
       document.querySelector<HTMLButtonElement>("[data-althing-command]"),
     );
     assert.equal(composer.querySelector("[data-althing-command]"), null);
-    assert.match(pill.textContent!, /回车直接召开议会/);
+    assert.match(pill.textContent!, /进入议事厅模式/);
 
     fireEvent.keyDown(pm, { key: "Enter" });
     assert.equal(hostDocumentKeydownSawSlash, false);
     const overlay = await eventually(() => owned("overlay"));
+    const overlayUi = await eventually(() => query(overlay));
     await eventually(() =>
-      query(overlay).getByRole("heading", {
+      overlayUi.getByRole("heading", {
+        name: "开启议事厅会议",
+        level: 1,
+      }),
+    );
+    assert.equal(
+      (overlayUi.getByLabelText("标题") as HTMLTextAreaElement).value,
+      "嵌入桌面兼容测试",
+    );
+    assert.equal(pm.textContent?.trim(), "");
+    // User can open independent member config right in Althing Mode or click One-Click Convene.
+    fireEvent.click(overlayUi.getByRole("button", { name: "独立配置成员" }));
+    await eventually(() => overlayUi.getByRole("button", { name: "+ 添加专家" }));
+    fireEvent.click(overlayUi.getByRole("button", { name: "一键开启会议" }));
+    await eventually(() =>
+      overlayUi.getByRole("heading", {
         name: "嵌入桌面兼容测试",
         level: 1,
       }),
     );
-    assert.equal(pm.textContent?.trim(), "");
     assert.equal(lastConveneParams?.cwd, "/work/the-althing");
   } finally {
     document.removeEventListener("keydown", hostKeydownProbe, true);

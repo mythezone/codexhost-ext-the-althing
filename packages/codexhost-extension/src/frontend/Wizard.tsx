@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
+import { SlidersHorizontal, Sparkles } from "lucide-react";
 import { useL, useWorkspace } from "./context";
 import { Modal } from "./ui";
 import { protocols } from "../backend/domain/protocols";
 import type { Topic } from "./types";
 import type { CouncilProtocolId } from "../shared/command";
 import type { PanelRecommendation } from "../backend/smart-panel";
+import { workspaceKey } from "./host";
 import {
   assignments,
   initialSeat,
@@ -29,6 +31,7 @@ export function Wizard({
   initialProtocol,
   initialExpertCount,
   initialCustom = false,
+  mode = "modal",
   close,
 }: {
   cwd: string;
@@ -36,6 +39,7 @@ export function Wizard({
   initialProtocol?: CouncilProtocolId;
   initialExpertCount?: number;
   initialCustom?: boolean;
+  mode?: "modal" | "page";
   close: () => void;
 }) {
   const l = useL(),
@@ -64,10 +68,11 @@ export function Wizard({
     ),
     [recommending, setRecommending] = useState(true),
     [error, setError] = useState("");
+  const [loadedOnce, setLoadedOnce] = useState(false);
 
   useEffect(() => {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => {
+    const run = () => {
       setRecommending(true);
       rpc
         .call<PanelRecommendation>(
@@ -84,6 +89,7 @@ export function Wizard({
         )
         .then((rec) => {
           if (ctrl.signal.aborted) return;
+          setLoadedOnce(true);
           setRecommendation(rec);
           if (!cwd.trim() && rec.workspace) setCwd(rec.workspace);
           if (!touchedProtocol && rec.protocol) setProtocol(rec.protocol);
@@ -96,12 +102,23 @@ export function Wizard({
         .finally(() => {
           if (!ctrl.signal.aborted) setRecommending(false);
         });
-    }, 120);
+    };
+    const timer = loadedOnce ? setTimeout(run, 120) : undefined;
+    if (!loadedOnce) run();
     return () => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       ctrl.abort();
     };
-  }, [rpc, title, cwd, protocol, touchedProtocol, touchedRoster, initialExpertCount]);
+  }, [
+    rpc,
+    title,
+    cwd,
+    protocol,
+    touchedProtocol,
+    touchedRoster,
+    initialExpertCount,
+    loadedOnce,
+  ]);
 
   function roster(next: Choice[]) {
     setTouchedRoster(true);
@@ -118,11 +135,20 @@ export function Wizard({
   async function submit() {
     const promptText = title.trim();
     if (!promptText) return;
-    const effectiveCwd = (cwd.trim() || recommendation?.workspace || "").trim();
+    const effectiveCwd = (
+      cwd.trim() ||
+      recommendation?.workspace ||
+      projects[0]?.cwd ||
+      ""
+    ).trim();
     const manualAgendas = !askModerator && agendas.length > 0;
     const shouldPlan = askModerator && !manualAgendas;
 
-    if (shouldPlan && !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(effectiveCwd)) {
+    if (
+      shouldPlan &&
+      effectiveCwd &&
+      !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(effectiveCwd)
+    ) {
       setCustomize(true);
       setError(
         l("Choose an absolute workspace path.", "请选择项目或填写绝对路径。"),
@@ -130,7 +156,8 @@ export function Wizard({
       return;
     }
 
-    const useCustomPanel = touchedRoster || (!recommendation?.readyCount && people.length > 0);
+    const useCustomPanel =
+      touchedRoster || (!recommendation?.readyCount && people.length > 0);
     const moderator = chair || people[0] || null;
     const selected = useCustomPanel
       ? assignments(people, moderator, l("Moderator", "主持人"))
@@ -171,7 +198,6 @@ export function Wizard({
             }
           : {}),
       });
-      close();
       navigate({
         topicId: res.topic.id,
         ...(effectiveCwd ? { projectCwd: effectiveCwd } : {}),
@@ -180,160 +206,92 @@ export function Wizard({
   }
 
   const previewSeats = touchedRoster
-    ? people
-    : recommendation?.panelists.map((p) => ({
+    ? people.map((p) => ({
         id: p.id,
         name: p.name,
         role: p.role,
-      })) ?? [];
+        meta: [p.modelLabel, p.thinkingLabel].filter(Boolean).join(" · "),
+      }))
+    : (recommendation?.panelists.map((p) => ({
+        id: p.id,
+        name: p.name,
+        role: p.role,
+        meta: [p.model, p.reasoning_effort].filter(Boolean).join(" · "),
+      })) ?? []);
   const effectiveWorkspaceLabel =
-    projects.find((p) => p.cwd === cwd)?.name ||
+    projects.find((p) => workspaceKey(p.cwd) === workspaceKey(cwd))?.name ||
     recommendation?.workspaceLabel ||
     cwd.split(/[\\/]/).filter(Boolean).pop() ||
     "";
+  const matchedProjectCwd =
+    projects.find((p) => workspaceKey(p.cwd) === workspaceKey(cwd))?.cwd || "";
+  const isPage = mode === "page";
 
-  return (
-    <Modal title={l("New Council", "新建议题")} close={close} wide>
-      <form
-        className="council-wizard"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-      >
-        <label className="full">
-          {l("Title", "标题")}
-          <textarea
-            rows={2}
-            ref={(input) => {
-              // showModal uses the native autofocus attribute when it opens.
-              if (input) input.autofocus = true;
-            }}
-            required
-            maxLength={4000}
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                e.preventDefault();
-                void submit();
-              }
-            }}
-            placeholder={l(
-              "What should the council investigate? Paste a title or multi-line brief…",
-              "输入议题或研究问题（支持多行背景，Cmd/Ctrl+Enter 直接开会）…",
-            )}
-          />
-        </label>
-
-        <section className="smart-preview" aria-busy={recommending}>
-          <div className="smart-preview-head">
-            <strong>
-              {touchedRoster
-                ? l("Custom expert panel", "自定义专家阵容")
-                : l("Smart panel allocation", "智能专家分配")}
-            </strong>
-            <div className="tools">
-              {effectiveWorkspaceLabel && (
-                <span className="tag">{effectiveWorkspaceLabel}</span>
-              )}
-              <span className="tag">
-                {protocols.find((p) => p.id === protocol)
-                  ? l(
-                      protocols.find((p) => p.id === protocol)!.name,
-                      ["标准议事", "对抗辩论", "快速专家组"][
-                        protocols.findIndex((p) => p.id === protocol)
-                      ],
-                    )
-                  : protocol}
-              </span>
-              {touchedRoster && recommendation && recommendation.readyCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTouchedRoster(false);
-                    setChair(null);
-                    setPeople(seatsFromRecommendation(recommendation));
-                  }}
-                >
-                  {l("Reset smart defaults", "恢复智能分配")}
-                </button>
-              )}
-            </div>
-          </div>
-          {previewSeats.length > 0 ? (
-            <div className="seat-chips">
-              {previewSeats.map((s) => (
-                <span className="seat-chip" key={s.id}>
-                  <b>{s.name || l("Expert", "专家")}</b>
-                  {s.role && <small>{s.role}</small>}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <p className="small">
-              {recommending
-                ? l("Reading ready host agents…", "正在读取宿主已就绪 Agent…")
-                : l(
-                    "No ready host agents found automatically. Expand customization below to configure manually.",
-                    "暂未自动检测到已就绪的宿主 Agent，请展开下方自定义配置。",
-                  )}
-            </p>
+  const form = (
+    <form
+      className="council-wizard"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      <label className="full">
+        {l("Title", "标题")}
+        <textarea
+          aria-label={l("Title", "标题")}
+          rows={isPage ? (title.includes("\n") || title.length > 90 ? 4 : 3) : 2}
+          ref={(input) => {
+            // showModal uses the native autofocus attribute when it opens.
+            if (input) input.autofocus = true;
+          }}
+          required
+          maxLength={4000}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              e.preventDefault();
+              void submit();
+            }
+          }}
+          placeholder={l(
+            "What should the council investigate? Paste a title or multi-line brief…",
+            "输入议题或研究问题（支持多行背景，Cmd/Ctrl+Enter 直接开会）…",
           )}
-        </section>
+        />
+      </label>
 
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={askModerator && autoDispatch}
-            onChange={(e) => {
-              setAutoDispatch(e.target.checked);
-              if (e.target.checked) setAskModerator(true);
-            }}
-          />
-          {l(
-            "Auto-plan agendas and dispatch the opening round",
-            "自动规划议程并派发首轮讨论",
-          )}
-        </label>
-
-        <details
-          className="customize-drawer"
-          open={customize}
-          onToggle={(e) => setCustomize(e.currentTarget.open)}
-        >
-          <summary>
-            {l(
-              "Customize seats, protocol & agendas",
-              "自定义专家席位、协议与议程",
-            )}
-          </summary>
-
-          <div className="form-grid council-details">
-            <label>
-              {l("Project workspace", "项目工作区")}
-              <input
-                aria-label={l("Project workspace", "项目工作区")}
-                list="althing-project-choices"
-                value={cwd}
+      <section className="smart-preview" aria-busy={recommending}>
+        <div className="smart-preview-head">
+          <strong>
+            {touchedRoster
+              ? l("Custom expert panel", "自定义专家阵容")
+              : l("Smart panel allocation", "智能专家分配")}
+          </strong>
+          <div className="tools">
+            {isPage && projects.length > 1 ? (
+              <select
+                aria-label={l("Quick workspace", "快速切换项目")}
+                value={matchedProjectCwd}
                 onChange={(e) => setCwd(e.target.value)}
-                placeholder={l(
-                  "Choose or enter a workspace path",
-                  "选择或输入工作区路径",
+              >
+                {!matchedProjectCwd && cwd && (
+                  <option value="">{effectiveWorkspaceLabel}</option>
                 )}
-              />
-              <datalist id="althing-project-choices">
                 {projects.map((p) => (
                   <option key={p.cwd} value={p.cwd}>
                     {p.name}
                   </option>
                 ))}
-              </datalist>
-            </label>
-            <label>
-              {l("Discussion protocol", "讨论协议")}
+              </select>
+            ) : (
+              effectiveWorkspaceLabel && (
+                <span className="tag">{effectiveWorkspaceLabel}</span>
+              )
+            )}
+            {isPage ? (
               <select
-                aria-label={l("Discussion protocol", "讨论协议")}
+                aria-label={l("Quick protocol", "快速切换协议")}
                 value={protocol}
                 onChange={(e) => {
                   setTouchedProtocol(true);
@@ -346,192 +304,366 @@ export function Wizard({
                   </option>
                 ))}
               </select>
-            </label>
-            <label>
-              {l("Subtitle", "副标题")}
-              <input
-                value={subtitle}
-                onChange={(e) => setSubtitle(e.target.value)}
-              />
-            </label>
-            <label>
-              {l("Tags", "标签")}
-              <input
-                value={tags}
-                onChange={(e) => setTags(e.target.value)}
-                placeholder={l("Separate with commas", "用逗号分隔")}
-              />
-            </label>
-            <label className="full">
-              {l("Description", "说明")}
-              <textarea
-                value={description}
-                onChange={(e) => describe(e.target.value)}
-              />
-            </label>
+            ) : (
+              <span className="tag">
+                {protocols.find((p) => p.id === protocol)
+                  ? l(
+                      protocols.find((p) => p.id === protocol)!.name,
+                      ["标准议事", "对抗辩论", "快速专家组"][
+                        protocols.findIndex((p) => p.id === protocol)
+                      ],
+                    )
+                  : protocol}
+              </span>
+            )}
+            {touchedRoster && recommendation && recommendation.readyCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTouchedRoster(false);
+                  setChair(null);
+                  setPeople(seatsFromRecommendation(recommendation));
+                }}
+              >
+                {l("Reset smart defaults", "恢复智能分配")}
+              </button>
+            )}
           </div>
-
-          <h3>{l("Expert panel", "专家组")}</h3>
-          <RosterFields
-            cwd={cwd}
-            people={people}
-            roster={roster}
-            chair={chair}
-            setChair={updateChair}
-          />
-
-          <h3>{l("Agendas", "议程")}</h3>
+        </div>
+        {previewSeats.length > 0 ? (
+          <div className="seat-chips">
+            {previewSeats.map((s) => (
+              <span className="seat-chip" key={s.id}>
+                <b>{s.name || l("Expert", "专家")}</b>
+                {s.meta && <small className="seat-meta">{s.meta}</small>}
+                {s.role && <small>{s.role}</small>}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="small">
+            {recommending
+              ? l("Reading ready host agents…", "正在读取宿主已就绪 Agent…")
+              : l(
+                  "No ready host agents found automatically. Expand customization below to configure manually.",
+                  "暂未自动检测到已就绪的宿主 Agent，请展开下方自定义配置。",
+                )}
+          </p>
+        )}
+        <div className="althing-mode-actions">
           <label className="check">
             <input
               type="checkbox"
-              checked={askModerator}
-              onChange={(e) => setAskModerator(e.target.checked)}
+              checked={askModerator && autoDispatch}
+              onChange={(e) => {
+                setAutoDispatch(e.target.checked);
+                if (e.target.checked) setAskModerator(true);
+              }}
             />
             {l(
-              "Ask the moderator to propose agendas and sub-agendas",
-              "由主持模型建议议程与子议题",
+              "Auto-plan agendas and dispatch the opening round",
+              "自动规划议程并派发首轮讨论",
             )}
           </label>
-          {askModerator ? (
-            <label>
-              {l(
-                "Which questions should the moderator consider?",
-                "希望主持人优先讨论哪些问题？",
+          <div className="tools">
+            <button
+              type="button"
+              aria-expanded={customize}
+              onClick={() => setCustomize((open) => !open)}
+            >
+              <SlidersHorizontal size={15} />
+              {customize
+                ? l("Hide member config", "收起成员配置")
+                : l("Configure members", "独立配置成员")}
+            </button>
+            {isPage && (
+              <button
+                className="primary"
+                type="submit"
+                disabled={busy || !title.trim()}
+              >
+                <Sparkles size={16} />
+                {askModerator
+                  ? l("One-Click Convene", "一键开启会议")
+                  : l("Create council", "创建议题")}
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <details
+        className="customize-drawer"
+        open={customize}
+        onToggle={(e) => setCustomize(e.currentTarget.open)}
+      >
+        <summary>
+          {l(
+            "Customize seats, protocol & agendas",
+            "自定义专家席位、协议与议程",
+          )}
+        </summary>
+
+        <h3>{l("Expert panel", "专家组")}</h3>
+        <RosterFields
+          cwd={cwd}
+          people={people}
+          roster={roster}
+          chair={chair}
+          setChair={updateChair}
+        />
+
+        <div className="form-grid council-details">
+          <label>
+            {l("Project workspace", "项目工作区")}
+            <input
+              aria-label={l("Project workspace", "项目工作区")}
+              list="althing-project-choices"
+              value={cwd}
+              onChange={(e) => setCwd(e.target.value)}
+              placeholder={l(
+                "Choose or enter a workspace path",
+                "选择或输入工作区路径",
               )}
-              <textarea
-                rows={3}
-                value={questions}
-                onChange={(e) => setQuestions(e.target.value)}
-              />
-            </label>
-          ) : (
-            <>
-              {agendas.length === 0 && (
-                <p className="small">
-                  {l(
-                    "Add an agenda here, or use AI planning after creation.",
-                    "可在此添加议程，或创建后使用 AI 规划议程。",
-                  )}
-                </p>
-              )}
-              {agendas.map((a, i) => (
-                <fieldset key={i}>
-                  <label>
-                    {l("Agenda title", "议程标题")}
-                    <input
-                      required
-                      value={a.title}
-                      onChange={(e) =>
-                        change(i, { ...a, title: e.target.value })
-                      }
-                    />
-                  </label>
-                  {a.subs.map((s, j) => (
-                    <div className="form-grid" key={j}>
-                      <label>
-                        {l("Sub-agenda title", "子议题标题")}
-                        <input
-                          required
-                          value={s.title}
-                          onChange={(e) =>
-                            change(i, {
-                              ...a,
-                              subs: a.subs.map((v, n) =>
-                                n === j ? { ...v, title: e.target.value } : v,
-                              ),
-                            })
-                          }
-                        />
-                      </label>
-                      <label>
-                        {l("Execution", "执行方式")}
-                        <select
-                          aria-label={l("Execution", "执行方式")}
-                          value={s.execution_mode}
-                          onChange={(e) =>
-                            change(i, {
-                              ...a,
-                              subs: a.subs.map((v, n) =>
-                                n === j
-                                  ? { ...v, execution_mode: e.target.value }
-                                  : v,
-                              ),
-                            })
-                          }
-                        >
-                          <option value="parallel">
-                            {l("Parallel", "并行")}
-                          </option>
-                          <option value="sequential">
-                            {l("Sequential", "顺序")}
-                          </option>
-                        </select>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() =>
+            />
+            <datalist id="althing-project-choices">
+              {projects.map((p) => (
+                <option key={p.cwd} value={p.cwd}>
+                  {p.name}
+                </option>
+              ))}
+            </datalist>
+          </label>
+          <label>
+            {l("Discussion protocol", "讨论协议")}
+            <select
+              aria-label={l("Discussion protocol", "讨论协议")}
+              value={protocol}
+              onChange={(e) => {
+                setTouchedProtocol(true);
+                setProtocol(e.target.value);
+              }}
+            >
+              {protocols.map((p, i) => (
+                <option key={p.id} value={p.id}>
+                  {l(p.name, ["标准议事", "对抗辩论", "快速专家组"][i])}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            {l("Subtitle", "副标题")}
+            <input
+              value={subtitle}
+              onChange={(e) => setSubtitle(e.target.value)}
+            />
+          </label>
+          <label>
+            {l("Tags", "标签")}
+            <input
+              value={tags}
+              onChange={(e) => setTags(e.target.value)}
+              placeholder={l("Separate with commas", "用逗号分隔")}
+            />
+          </label>
+          <label className="full">
+            {l("Description", "说明")}
+            <textarea
+              value={description}
+              onChange={(e) => describe(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <h3>{l("Agendas", "议程")}</h3>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={askModerator}
+            onChange={(e) => setAskModerator(e.target.checked)}
+          />
+          {l(
+            "Ask the moderator to propose agendas and sub-agendas",
+            "由主持模型建议议程与子议题",
+          )}
+        </label>
+        {askModerator ? (
+          <label>
+            {l(
+              "Which questions should the moderator consider?",
+              "希望主持人优先讨论哪些问题？",
+            )}
+            <textarea
+              rows={3}
+              value={questions}
+              onChange={(e) => setQuestions(e.target.value)}
+            />
+          </label>
+        ) : (
+          <>
+            {agendas.length === 0 && (
+              <p className="small">
+                {l(
+                  "Add an agenda here, or use AI planning after creation.",
+                  "可在此添加议程，或创建后使用 AI 规划议程。",
+                )}
+              </p>
+            )}
+            {agendas.map((a, i) => (
+              <fieldset key={i}>
+                <label>
+                  {l("Agenda title", "议程标题")}
+                  <input
+                    required
+                    value={a.title}
+                    onChange={(e) =>
+                      change(i, { ...a, title: e.target.value })
+                    }
+                  />
+                </label>
+                {a.subs.map((s, j) => (
+                  <div className="form-grid" key={j}>
+                    <label>
+                      {l("Sub-agenda title", "子议题标题")}
+                      <input
+                        required
+                        value={s.title}
+                        onChange={(e) =>
                           change(i, {
                             ...a,
-                            subs: a.subs.filter((_, n) => n !== j),
+                            subs: a.subs.map((v, n) =>
+                              n === j ? { ...v, title: e.target.value } : v,
+                            ),
+                          })
+                        }
+                      />
+                    </label>
+                    <label>
+                      {l("Execution", "执行方式")}
+                      <select
+                        aria-label={l("Execution", "执行方式")}
+                        value={s.execution_mode}
+                        onChange={(e) =>
+                          change(i, {
+                            ...a,
+                            subs: a.subs.map((v, n) =>
+                              n === j
+                                ? { ...v, execution_mode: e.target.value }
+                                : v,
+                            ),
                           })
                         }
                       >
-                        {l("Remove sub-agenda", "移除子议题")}
-                      </button>
-                    </div>
-                  ))}
-                  <div className="tools">
+                        <option value="parallel">
+                          {l("Parallel", "并行")}
+                        </option>
+                        <option value="sequential">
+                          {l("Sequential", "顺序")}
+                        </option>
+                      </select>
+                    </label>
                     <button
                       type="button"
                       onClick={() =>
                         change(i, {
                           ...a,
-                          subs: [
-                            ...a.subs,
-                            {
-                              title: "",
-                              execution_mode:
-                                protocol === "adversarial-debate"
-                                  ? "sequential"
-                                  : "parallel",
-                            },
-                          ],
+                          subs: a.subs.filter((_, n) => n !== j),
                         })
                       }
                     >
-                      + {l("Add sub-agenda", "添加子议题")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => plan(agendas.filter((_, j) => j !== i))}
-                    >
-                      {l("Remove agenda", "移除议程")}
+                      {l("Remove sub-agenda", "移除子议题")}
                     </button>
                   </div>
-                </fieldset>
-              ))}
-              <button
-                type="button"
-                onClick={() => plan([...agendas, { title: "", subs: [] }])}
-              >
-                + {l("Add agenda", "添加议程")}
-              </button>
-            </>
-          )}
-        </details>
+                ))}
+                <div className="tools">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      change(i, {
+                        ...a,
+                        subs: [
+                          ...a.subs,
+                          {
+                            title: "",
+                            execution_mode:
+                              protocol === "adversarial-debate"
+                                ? "sequential"
+                                : "parallel",
+                          },
+                        ],
+                      })
+                    }
+                  >
+                    + {l("Add sub-agenda", "添加子议题")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => plan(agendas.filter((_, j) => j !== i))}
+                  >
+                    {l("Remove agenda", "移除议程")}
+                  </button>
+                </div>
+              </fieldset>
+            ))}
+            <button
+              type="button"
+              onClick={() => plan([...agendas, { title: "", subs: [] }])}
+            >
+              + {l("Add agenda", "添加议程")}
+            </button>
+          </>
+        )}
+      </details>
 
-        {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{error}</p>}
+      {(!isPage || customize) && (
         <footer className="form-footer">
           <button type="button" onClick={close}>
             {l("Cancel", "取消")}
           </button>
-          <button className="primary" disabled={busy || !title.trim()}>
+          <button className="primary" type="submit" disabled={busy || !title.trim()}>
             {askModerator
               ? l("Convene council", "立即召开议会")
               : l("Create council", "创建议题")}
           </button>
         </footer>
-      </form>
+      )}
+    </form>
+  );
+
+  if (isPage) {
+    return (
+      <main className="topic-body althing-mode-stage">
+        <section
+          className="panel althing-mode-card"
+          aria-label={l("Althing Mode", "议事厅模式")}
+        >
+          <div className="althing-mode-head">
+            <div>
+              <span className="status in_progress">
+                {l("Althing Mode", "议事厅模式")}
+              </span>
+              <h1>{l("Convene a council", "开启议事厅会议")}</h1>
+              <p className="subtitle">
+                {l(
+                  "Review the topic and auto-assigned experts, launch with one click, or configure members independently.",
+                  "核对议题与智能分配阵容，可一键开启会议，也可在下方独立配置成员与议程。",
+                )}
+              </p>
+            </div>
+            <button type="button" onClick={close}>
+              {l("Council Hub", "议题广场")}
+            </button>
+          </div>
+          {form}
+        </section>
+      </main>
+    );
+  }
+
+  return (
+    <Modal title={l("New Council", "新建议题")} close={close} wide>
+      {form}
     </Modal>
   );
 }

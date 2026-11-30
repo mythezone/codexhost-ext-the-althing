@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  extractCouncilCommandPrefix,
   isCouncilCommandPrefix,
   parseCouncilCommand,
   splitPrompt,
@@ -36,21 +37,93 @@ function fakeAgent(
   };
 }
 
-test("parseCouncilCommand handles single-line, multi-line, flags, bare command, and ignores non-commands", () => {
+test("parseCouncilCommand handles leading and trailing /althing, prefixes, flags, and ignores non-commands", () => {
   assert.equal(parseCouncilCommand("ordinary prompt"), null);
   assert.equal(parseCouncilCommand("/althings test"), null);
   assert.equal(parseCouncilCommand("explain /althing command"), null);
+  assert.equal(parseCouncilCommand("https://example.com/althing"), null);
+  assert.equal(parseCouncilCommand("packages/althing"), null);
+  assert.equal(parseCouncilCommand("pros / cons"), null);
+  assert.equal(extractCouncilCommandPrefix("pros / cons"), null);
+  assert.equal(extractCouncilCommandPrefix("packages/alt"), null);
+  assert.equal(extractCouncilCommandPrefix("Evaluate sync / "), null);
 
   assert.equal(isCouncilCommandPrefix("/alt"), true);
   assert.equal(isCouncilCommandPrefix("／alt"), true);
   assert.equal(isCouncilCommandPrefix("/althing"), true);
   assert.equal(isCouncilCommandPrefix("/althing hi"), false);
+  assert.deepEqual(extractCouncilCommandPrefix("Evaluate CRDT vs OT /alt"), {
+    prompt: "Evaluate CRDT vs OT",
+    token: "/alt",
+    start: 20,
+    end: 24,
+    position: "trailing",
+  });
+  assert.deepEqual(extractCouncilCommandPrefix("要不要迁移到 Rust？/al"), {
+    prompt: "要不要迁移到 Rust？",
+    token: "/al",
+    start: 12,
+    end: 15,
+    position: "trailing",
+  });
+  assert.deepEqual(extractCouncilCommandPrefix("评估方案 /"), {
+    prompt: "评估方案",
+    token: "/",
+    start: 5,
+    end: 6,
+    position: "trailing",
+  });
 
   assert.deepEqual(parseCouncilCommand("／althing 中文议题"), {
     raw: "／althing 中文议题",
     prompt: "中文议题",
     custom: false,
   });
+  assert.deepEqual(
+    parseCouncilCommand("Evaluate CRDT vs OT /althing"),
+    {
+      raw: "Evaluate CRDT vs OT /althing",
+      prompt: "Evaluate CRDT vs OT",
+      custom: false,
+    },
+  );
+  assert.deepEqual(
+    parseCouncilCommand(
+      "Sync engine choice\nCompare CRDT and OT on iOS.\n/althing --debate --experts 4",
+    ),
+    {
+      raw: "Sync engine choice\nCompare CRDT and OT on iOS.\n/althing --debate --experts 4",
+      prompt: "Sync engine choice\nCompare CRDT and OT on iOS.",
+      protocol: "adversarial-debate",
+      expertCount: 4,
+      custom: false,
+    },
+  );
+  assert.deepEqual(
+    parseCouncilCommand("要不要迁移到 Rust？/althing"),
+    {
+      raw: "要不要迁移到 Rust？/althing",
+      prompt: "要不要迁移到 Rust？",
+      custom: false,
+    },
+  );
+  assert.deepEqual(
+    parseCouncilCommand("评估架构方案／althing --custom"),
+    {
+      raw: "评估架构方案／althing --custom",
+      prompt: "评估架构方案",
+      custom: true,
+    },
+  );
+  assert.deepEqual(
+    parseCouncilCommand("Immediate launch /althing --now"),
+    {
+      raw: "Immediate launch /althing --now",
+      prompt: "Immediate launch",
+      custom: false,
+      immediate: true,
+    },
+  );
 
   assert.deepEqual(parseCouncilCommand("/althing"), {
     raw: "/althing",

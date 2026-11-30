@@ -141,14 +141,20 @@ test("chat command directly convenes a council with smart allocation, Tab autoco
       document.querySelector<HTMLElement>("[data-althing-web-workspace]");
     const enter = (options = {}) =>
       fireEvent.keyDown(input, { key: "Enter", ...options });
-    for (const text of ["ordinary prompt", "/althings", "prefix /althing"]) {
+    for (const text of [
+      "ordinary prompt",
+      "/althings",
+      "explain /althing command",
+      "https://example.com/althing",
+      "pros / cons",
+    ]) {
       input.value = text;
       assert.equal(enter(), true);
       assert.equal(mounted(), null);
       assert.equal(input.value, text);
     }
 
-    // Tab autocomplete from /alt -> /althing 
+    // Leading Tab autocomplete from /alt -> /althing 
     input.value = "/alt";
     fireEvent.input(input);
     const hint = () =>
@@ -158,28 +164,36 @@ test("chat command directly convenes a council with smart allocation, Tab autoco
     assert.equal(fireEvent.keyDown(input, { key: "Tab" }), false);
     assert.equal(input.value, "/althing ");
 
-    // Multi-line direct convene via Send button (including localized Send label)
-    input.value = "/althing Transit study\nCompare weekday service.";
+    // Write the full multi-line topic FIRST, then type /alt -> Tab completes trailing /althing!
+    input.value = "Transit study\nCompare weekday service. /alt";
+    fireEvent.input(input);
+    await eventually(() => hint()?.endsWith("Enter Althing Mode"));
+    assert.equal(fireEvent.keyDown(input, { key: "Tab" }), false);
+    assert.equal(
+      input.value,
+      "Transit study\nCompare weekday service. /althing",
+    );
+
     assert.equal(enter({ shiftKey: true }), true);
     assert.equal(enter({ isComposing: true }), true);
     assert.equal(mounted(), null);
     fireEvent.input(input);
     document.documentElement.lang = "zh-HK";
-    await eventually(() => hint()?.endsWith("Press Enter to convene council"));
+    await eventually(() => hint()?.endsWith("Enter Althing Mode"));
     for (const [language, translation] of [
-      ["zh-CN", "回车直接召开议会"],
-      ["zh-TW", "Enter 直接召開議會"],
-      ["ja", "Enter で会議をすぐ開く"],
-      ["ko", "Enter로 바로 회의 열기"],
-      ["en", "Press Enter to convene council"],
+      ["zh-CN", "进入议事厅模式"],
+      ["zh-TW", "進入議事廳模式"],
+      ["ja", "評議会モードを開く"],
+      ["ko", "의회 모드 열기"],
+      ["en", "Enter Althing Mode"],
     ]) {
       for (const change of h.languages) change(language);
       await eventually(() => hint()?.endsWith(translation));
     }
     for (const change of h.listeners) change({ language: "ja" });
-    await eventually(() => hint()?.endsWith("Enter で会議をすぐ開く"));
+    await eventually(() => hint()?.endsWith("評議会モードを開く"));
     for (const change of h.listeners) change({ language: "auto" });
-    await eventually(() => hint()?.endsWith("Press Enter to convene council"));
+    await eventually(() => hint()?.endsWith("Enter Althing Mode"));
     shell
       .querySelector("button[aria-label]")!
       .setAttribute("aria-label", "送信");
@@ -191,12 +205,31 @@ test("chat command directly convenes a council with smart allocation, Tab autoco
     const surface = await eventually(mounted);
     const ui = await eventually(() => query(surface));
     assert.equal(input.value, "");
-    // Direct convene skips the wizard dialog and opens the live council page immediately.
+    // Enters Althing Mode launchpad directly with full topic prefilled + smart panel + One-Click Convene!
+    await eventually(() =>
+      ui.getByRole("heading", { name: "Convene a council", level: 1 }),
+    );
+    assert.equal(ui.queryByRole("dialog"), null);
+    assert.equal(
+      (ui.getByLabelText("Title") as HTMLTextAreaElement).value,
+      "Transit study\nCompare weekday service.",
+    );
+    // Users can also expand independent member configuration right here before launching.
+    const cfgBtn = ui.getByRole("button", { name: "Configure members" });
+    assert.equal(cfgBtn.getAttribute("aria-expanded"), "false");
+    fireEvent.click(cfgBtn);
+    await eventually(() => ui.getByRole("button", { name: "+ Add expert" }));
+    fireEvent.click(ui.getByRole("button", { name: "Hide member config" }));
+    // One-Click Convene launches the council immediately!
+    fireEvent.click(
+      await eventually(() =>
+        ui.getByRole("button", { name: "One-Click Convene" }),
+      ),
+    );
     await eventually(
       () => ui.getByRole("heading", { name: "Transit study", level: 1 }),
       6000,
     );
-    assert.equal(ui.queryByRole("dialog"), null);
     await eventually(() => host.threads.size === 1, 8000);
     const request = host.routes("delegate/start")[0].body;
     assert.equal(request.harness, "codex");
@@ -228,19 +261,41 @@ test("chat command directly convenes a council with smart allocation, Tab autoco
     fireEvent.click(ui.getByRole("button", { name: "Back to chat" }));
     await eventually(() => !mounted());
 
-    // --custom opens the 1-screen Quick Convene dialog prefilled instead of auto-launching
-    input.value = "/althing --custom Custom topic";
+    // Clicking the floating pill while "<topic> /alt" is in the composer carries the full topic into Althing Mode!
+    input.value = "Custom topic draft /alt";
     fireEvent.input(input);
-    await eventually(() => hint()?.endsWith("Start a council"));
-    assert.equal(enter(), false);
+    const pill = await eventually(() =>
+      document.querySelector<HTMLButtonElement>("[data-althing-command]"),
+    );
+    fireEvent.click(pill);
     const customSurface = await eventually(mounted);
     const customUi = await eventually(() => query(customSurface));
-    const dialog = within(await eventually(() => customUi.getByRole("dialog")));
     assert.equal(
-      (dialog.getByLabelText("Title") as HTMLTextAreaElement).value,
-      "Custom topic",
+      (
+        (await eventually(() =>
+          customUi.getByLabelText("Title"),
+        )) as HTMLTextAreaElement
+      ).value,
+      "Custom topic draft",
     );
+    assert.equal(input.value, "");
     fireEvent.click(customUi.getByRole("button", { name: "Back to chat" }));
+    await eventually(() => !mounted());
+
+    // --custom opens Althing Mode with independent member config expanded up front
+    input.value = "Manual roster topic /althing --custom";
+    fireEvent.input(input);
+    assert.equal(enter(), false);
+    const manualSurface = await eventually(mounted);
+    const manualUi = await eventually(() => query(manualSurface));
+    await eventually(() =>
+      manualUi.getByRole("button", { name: "+ Add expert" }),
+    );
+    assert.equal(
+      (manualUi.getByLabelText("Title") as HTMLTextAreaElement).value,
+      "Manual roster topic",
+    );
+    fireEvent.click(manualUi.getByRole("button", { name: "Back to chat" }));
     await eventually(() => !mounted());
   } finally {
     dispose();

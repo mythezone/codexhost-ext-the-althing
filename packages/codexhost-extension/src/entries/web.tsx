@@ -46,14 +46,14 @@ export async function activate(
     installCouncilCommand(
       (cmd) => {
         const initial =
-          cmd.prompt && !cmd.custom
+          cmd.immediate && cmd.prompt && !cmd.custom
             ? {
                 convenePrompt: cmd.prompt,
                 conveneProtocol: cmd.protocol,
                 conveneExpertCount: cmd.expertCount,
               }
             : {
-                newCouncil: true,
+                althingMode: true,
                 commandTopic: cmd.prompt,
                 conveneProtocol: cmd.protocol,
                 conveneExpertCount: cmd.expertCount,
@@ -81,11 +81,11 @@ export async function activate(
         closeCommand = close;
         commandContainer = mount.container;
       },
-      (instant) =>
+      (hasTopic) =>
         translate(
           resolveLocale(hostLocale, preference),
-          instant ? "Press Enter to convene council" : "Start a council",
-          instant ? "回车直接召开议会" : "发起会议",
+          hasTopic ? "Enter Althing Mode" : "Start a council",
+          hasTopic ? "进入议事厅模式" : "发起会议",
         ),
     );
   const offAppearance =
