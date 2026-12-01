@@ -8,8 +8,9 @@ export type SidebarRowLike = {
 
 export type TopPlacement = {
   anchor: Element;
-  position: "prepend" | "before" | "after";
+  position: "prepend" | "before" | "after" | "append";
   styleSource: HTMLElement | null;
+  compact: boolean;
 };
 
 export const SIDEBAR_SCROLL_SELECTOR = "[data-app-action-sidebar-scroll]";
@@ -217,37 +218,86 @@ function topNavRowContainer(
   return cursor;
 }
 
-/**
- * Resolve where to mount the top-level "The Althing / 议事厅" entry:
- * 1. Immediately after "Bot" (Automations) when above "Pinned / 置顶"
- * 2. Otherwise immediately after "New chat / 新聊天" when above "Pinned / 置顶"
- * 3. Otherwise immediately before the "Pinned / 置顶" section
- * 4. Otherwise prepend to `[data-app-action-sidebar-scroll]` / `nav[data-app-navigation-rail]`
- */
-export function findTopPlacement(
-  doc: Document,
+function isVisuallyHiddenElement(el: Element): boolean {
+  if (el.classList?.contains("sr-only")) return true;
+  if (el.getAttribute("aria-hidden") === "true") return true;
+  const view = el.ownerDocument?.defaultView;
+  const style = view?.getComputedStyle?.(el);
+  if (!style) return false;
+  if (
+    style.display === "none" ||
+    style.visibility === "hidden" ||
+    style.opacity === "0"
+  )
+    return true;
+  if (
+    (style.width === "1px" && style.height === "1px") ||
+    style.clip?.startsWith("rect(0")
+  )
+    return true;
+  return false;
+}
+
+function hasVisibleLabelText(node: Element): boolean {
+  let found = false;
+  const walk = (el: Node, depth: number) => {
+    if (found || depth > 5) return;
+    if (el.nodeType === 3) {
+      if ((el.textContent ?? "").trim()) found = true;
+      return;
+    }
+    if (!(el instanceof Element)) return;
+    const tag = el.tagName.toLowerCase();
+    if (tag === "svg" || tag === "style" || tag === "script" || tag === "kbd")
+      return;
+    if (el !== node && isVisuallyHiddenElement(el)) return;
+    for (const child of el.childNodes) walk(child, depth + 1);
+  };
+  walk(node, 0);
+  return found;
+}
+
+export function isCompactIconRail(
+  anchor: Element,
+  position: TopPlacement["position"],
+  styleSource: HTMLElement | null,
+): boolean {
+  if (
+    anchor.matches(NAV_RAIL_SELECTOR) ||
+    Boolean(anchor.closest(NAV_RAIL_SELECTOR)) ||
+    Boolean(styleSource?.closest(NAV_RAIL_SELECTOR))
+  ) {
+    return true;
+  }
+  if (styleSource) {
+    const rect = styleSource.getBoundingClientRect?.();
+    if (rect && rect.width > 0 && rect.width <= 56) return true;
+    if (styleSource.querySelector("svg,img") && !hasVisibleLabelText(styleSource))
+      return true;
+  }
+  const container =
+    position === "prepend" || position === "append"
+      ? anchor
+      : anchor.parentElement;
+  const cRect = container?.getBoundingClientRect?.();
+  if (cRect && cRect.width > 0 && cRect.width <= 88) return true;
+  return false;
+}
+
+function findNavItemsIn(
+  root: Element,
   ownedSelector: string,
   foreignSelector: string,
-): TopPlacement | null {
-  const scroll = doc.querySelector<HTMLElement>(SIDEBAR_SCROLL_SELECTOR);
-  const aside = scroll?.closest<HTMLElement>("aside") || null;
-  const rail = doc.querySelector<HTMLElement>(NAV_RAIL_SELECTOR);
-  const sidebarRoot = aside || scroll;
-  if (!sidebarRoot) {
-    return rail ? { anchor: rail, position: "prepend", styleSource: null } : null;
-  }
-
+  pinnedHeader: Element | null,
+) {
   const skip = [ownedSelector, foreignSelector].filter(Boolean).join(",");
-  const pinnedHeader = findPinnedHeader(sidebarRoot, ownedSelector, foreignSelector);
-
   let newChatItem: HTMLElement | null = null;
   let botItem: HTMLElement | null = null;
   let firstNavItem: HTMLElement | null = null;
 
-  for (const el of sidebarRoot.querySelectorAll<HTMLElement>(NAV_ITEM_SELECTOR)) {
+  for (const el of root.querySelectorAll<HTMLElement>(NAV_ITEM_SELECTOR)) {
     if (skip && el.closest(skip)) continue;
     if (isScheduledOrThreadRow(el)) continue;
-    // Ignore nav items located at or below the Pinned section.
     if (pinnedHeader && !isBefore(el, pinnedHeader)) continue;
     if (!firstNavItem) firstNavItem = el;
     if (!newChatItem && isNewChatNavItem(el, ownedSelector, foreignSelector)) {
@@ -257,20 +307,132 @@ export function findTopPlacement(
       botItem = el;
     }
   }
+  return { newChatItem, botItem, firstNavItem };
+}
+
+function findRailPlacement(
+  rail: HTMLElement,
+  ownedSelector: string,
+  foreignSelector: string,
+): TopPlacement {
+  const { botItem, newChatItem, firstNavItem } = findNavItemsIn(
+    rail,
+    ownedSelector,
+    foreignSelector,
+    null,
+  );
+  if (botItem) {
+    const anchor = topNavRowContainer(botItem, rail, newChatItem);
+    return { anchor, position: "after", styleSource: botItem, compact: true };
+  }
+  if (newChatItem) {
+    const anchor = topNavRowContainer(newChatItem, rail, null);
+    return {
+      anchor,
+      position: "after",
+      styleSource: newChatItem,
+      compact: true,
+    };
+  }
+  const destSelector = "[data-sidebar-destination]";
+  const column = [...rail.children].find(
+    (child) =>
+      child.matches(destSelector) || child.querySelector(destSelector) !== null,
+  ) as HTMLElement | undefined;
+  if (column) {
+    const styleSource =
+      (column.matches(destSelector)
+        ? column
+        : column.querySelector<HTMLElement>(destSelector)) || firstNavItem;
+    if (column.matches(destSelector)) {
+      return { anchor: column, position: "after", styleSource, compact: true };
+    }
+    return { anchor: column, position: "append", styleSource, compact: true };
+  }
+  return {
+    anchor: rail,
+    position: "prepend",
+    styleSource: firstNavItem,
+    compact: true,
+  };
+}
+
+/**
+ * Resolve where to mount the top-level "The Althing / 议事厅" entry:
+ * 1. Immediately after "Bot" (Automations) when above "Pinned / 置顶"
+ * 2. Otherwise immediately after "New chat / 新聊天" when above "Pinned / 置顶"
+ * 3. Otherwise inside `nav[data-app-navigation-rail]` when the rail hosts Bot/New chat or when the wide sidebar is collapsed
+ * 4. Otherwise immediately before the "Pinned / 置顶" section
+ * 5. Otherwise prepend to `[data-app-action-sidebar-scroll]` / `nav[data-app-navigation-rail]`
+ */
+export function findTopPlacement(
+  doc: Document,
+  ownedSelector: string,
+  foreignSelector: string,
+): TopPlacement | null {
+  const scroll = doc.querySelector<HTMLElement>(SIDEBAR_SCROLL_SELECTOR);
+  const aside = scroll?.closest<HTMLElement>("aside") || null;
+  const rail = doc.querySelector<HTMLElement>(NAV_RAIL_SELECTOR);
+  const rawSidebarRoot = aside || scroll;
+  const railRect = rail?.getBoundingClientRect?.();
+  const sidebarRect = rawSidebarRoot?.getBoundingClientRect?.();
+  const sidebarHidden = Boolean(
+    rawSidebarRoot &&
+      rail &&
+      railRect &&
+      railRect.width > 0 &&
+      sidebarRect &&
+      sidebarRect.width === 0,
+  );
+  const sidebarRoot = sidebarHidden ? null : rawSidebarRoot;
+  if (!sidebarRoot) {
+    return rail ? findRailPlacement(rail, ownedSelector, foreignSelector) : null;
+  }
+
+  const pinnedHeader = findPinnedHeader(
+    sidebarRoot,
+    ownedSelector,
+    foreignSelector,
+  );
+  const { newChatItem, botItem, firstNavItem } = findNavItemsIn(
+    sidebarRoot,
+    ownedSelector,
+    foreignSelector,
+    pinnedHeader,
+  );
 
   if (botItem) {
     const anchor = topNavRowContainer(botItem, sidebarRoot, newChatItem);
-    return { anchor, position: "after", styleSource: botItem };
+    return {
+      anchor,
+      position: "after",
+      styleSource: botItem,
+      compact: isCompactIconRail(anchor, "after", botItem),
+    };
   }
 
   if (newChatItem) {
     const anchor = topNavRowContainer(newChatItem, sidebarRoot, null);
-    return { anchor, position: "after", styleSource: newChatItem };
+    return {
+      anchor,
+      position: "after",
+      styleSource: newChatItem,
+      compact: isCompactIconRail(anchor, "after", newChatItem),
+    };
+  }
+
+  if (rail && !sidebarRoot.contains(rail)) {
+    const railItems = findNavItemsIn(rail, ownedSelector, foreignSelector, null);
+    if (railItems.botItem || railItems.newChatItem) {
+      return findRailPlacement(rail, ownedSelector, foreignSelector);
+    }
   }
 
   if (pinnedHeader) {
     let boundary: Element = pinnedHeader;
-    const section = pinnedHeader.closest("[data-app-action-sidebar-section],section");
+    const section = pinnedHeader.closest(
+      "[data-app-action-sidebar-section],section",
+    );
     if (section && sidebarRoot.contains(section) && section !== sidebarRoot) {
       boundary = section;
     } else {
@@ -283,13 +445,20 @@ export function findTopPlacement(
         boundary = boundary.parentElement;
       }
     }
-    return { anchor: boundary, position: "before", styleSource: firstNavItem };
+    return {
+      anchor: boundary,
+      position: "before",
+      styleSource: firstNavItem,
+      compact: isCompactIconRail(boundary, "before", firstNavItem),
+    };
   }
 
+  const fallbackAnchor = scroll || sidebarRoot;
   return {
-    anchor: scroll || sidebarRoot,
+    anchor: fallbackAnchor,
     position: "prepend",
     styleSource: null,
+    compact: isCompactIconRail(fallbackAnchor, "prepend", null),
   };
 }
 

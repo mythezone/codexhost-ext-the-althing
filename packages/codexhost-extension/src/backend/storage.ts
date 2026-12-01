@@ -412,7 +412,9 @@ export class Store {
     if (
       c.panelist_bindings !== undefined &&
       c.has_final_report !== undefined &&
-      c.latest_report_title !== undefined
+      c.latest_report_title !== undefined &&
+      c.council_thread_id !== undefined &&
+      c.sub_threads !== undefined
     )
       return c;
     try {
@@ -427,6 +429,8 @@ export class Store {
         panelist_bindings: c.panelist_bindings ?? bindings,
         has_final_report: c.has_final_report ?? Boolean(c.final_report_id),
         latest_report_title: c.latest_report_title ?? null,
+        council_thread_id: c.council_thread_id ?? null,
+        sub_threads: c.sub_threads ?? [],
       };
     }
   }

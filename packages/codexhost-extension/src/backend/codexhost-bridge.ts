@@ -17,7 +17,8 @@ export type Start = {
   task: string;
   model?: Model;
   thinking?: string;
-  watch?: true;
+  watch?: boolean;
+  parentThreadId?: string;
   taskName?: string;
   refs?: string[];
   requestId?: string;
@@ -330,7 +331,15 @@ export class CodexHostBridge {
       AbortSignal.timeout(10_000),
     );
   }
-  async delegateStart({ harness, cwd, model, thinking, ...rest }: Start) {
+  async delegateStart({
+    harness,
+    cwd,
+    model,
+    thinking,
+    parentThreadId,
+    watch,
+    ...rest
+  }: Start) {
     const deadline = AbortSignal.timeout(30_000);
     let ref = typeof model === "string" ? { id: model } : model;
     if (typeof model === "string") {
@@ -362,6 +371,7 @@ export class CodexHostBridge {
           ref;
       }
     }
+    const effectiveWatch = watch ?? (parentThreadId ? false : true);
     return this.post<{ threadId: string; turnId?: string; status: string }>(
       "delegate/start",
       {
@@ -370,7 +380,8 @@ export class CodexHostBridge {
         cwd,
         model: ref ? modelRef.parse(ref) : undefined,
         thinkingOptionId: thinking || undefined,
-        watch: true,
+        ...(parentThreadId ? { parentThreadId } : {}),
+        watch: effectiveWatch,
       },
       deadline,
     );

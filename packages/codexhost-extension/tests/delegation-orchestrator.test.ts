@@ -634,3 +634,70 @@ test("published agenda conclusions use English headings by default and the reque
     );
   }
 });
+
+test("council links child expert and secondary moderator runs under council_thread_id via parentThreadId without watch loops", async (t) => {
+  const { o, host, store, finishRun } = await setup(t);
+  t.after(() => o.dispose());
+
+  // 1. First moderator run (plan) establishes council_thread_id as root (no parentThreadId).
+  const plan = await o.moderate("plan", "study", {});
+  const planDone = await finishRun(
+    plan.id,
+    JSON.stringify({
+      agendas: [
+        {
+          id: "ag-tree",
+          title: "Hierarchy",
+          sub_agendas: [{ id: "sub-tree", title: "Sub-thread check" }],
+        },
+      ],
+    }),
+  );
+  assert.equal(planDone.status, "completed");
+  const planStart = host.routes("delegate/start")[0].body;
+  assert.equal(planStart.parentThreadId, undefined);
+  assert.equal(planStart.watch, true);
+  assert.equal(planStart.taskName, fixture.title);
+  const mainThreadId = planDone.threadId!;
+
+  // 2. Panelist runs delegate with parentThreadId = mainThreadId & watch = false!
+  const { runs } = await o.dispatchRound("study", "sub-tree", {});
+  const started = await until(
+    () => o.runs("study"),
+    (rs) =>
+      runs.every((run) => Boolean(rs.find((x) => x.id === run.id)?.threadId)),
+  );
+  const childStarts = host.routes("delegate/start").slice(1);
+  assert.equal(childStarts.length, 2);
+  for (const call of childStarts) {
+    assert.equal(call.body.parentThreadId, mainThreadId);
+    assert.equal(call.body.watch, false);
+    assert.ok(String(call.body.taskName).includes("·"));
+  }
+
+  // 3. Card exposes council_thread_id and deduplicated sub_threads excluding mainThreadId.
+  const [card] = await store.list();
+  assert.equal(card.council_thread_id, mainThreadId);
+  assert.equal(card.sub_threads?.length, 2);
+  assert.ok(
+    card.sub_threads!.every(
+      (st) => st.threadId !== mainThreadId && st.kind === "panelist",
+    ),
+  );
+  for (const run of runs) {
+    const tid = started.find((x) => x.id === run.id)!.threadId!;
+    host.finish(tid, answer);
+  }
+  await until(
+    () => o.runs("study"),
+    (rs) =>
+      runs.every((run) => rs.find((x) => x.id === run.id)?.status === "completed"),
+  );
+
+  // 4. Subsequent moderator run (report) also folds under mainThreadId.
+  const rep = await o.moderate("report", "study", {});
+  await finishRun(rep.id, "# Final Report\n\nSummary.");
+  const repStart = host.routes("delegate/start").at(-1)!.body;
+  assert.equal(repStart.parentThreadId, mainThreadId);
+  assert.equal(repStart.watch, false);
+});

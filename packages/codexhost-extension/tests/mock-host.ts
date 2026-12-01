@@ -8,6 +8,7 @@ import { temp } from "./helpers.ts";
 
 type Thread = {
   threadId: string;
+  parentThreadId: string | null;
   turnId: string;
   status: string;
   output: string;
@@ -105,6 +106,10 @@ export async function mockHost(t: TestContext) {
           turnId = tid + "-1";
         threads.set(tid, {
           threadId: tid,
+          parentThreadId:
+            typeof body.parentThreadId === "string"
+              ? body.parentThreadId
+              : null,
           status: "running",
           turnId,
           output: "",
@@ -114,9 +119,10 @@ export async function mockHost(t: TestContext) {
         return send({
           threadId: tid,
           turnId,
+          parentThreadId: body.parentThreadId ?? null,
           harnessId: body.harness,
           status: "running",
-          watch: { state: "watching" },
+          watch: body.watch === false ? undefined : { state: "watching" },
         });
       }
       case "/v1/thread/list":

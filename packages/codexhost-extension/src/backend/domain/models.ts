@@ -311,6 +311,14 @@ export const panelistBinding = z.object({
   threadId: z.string().nullable(),
 });
 export type PanelistBinding = z.infer<typeof panelistBinding>;
+export const subThreadSummary = z.object({
+  threadId: z.string(),
+  label: z.string(),
+  harnessId: z.string(),
+  kind: z.enum(["panelist", "moderator"]),
+  status: z.string(),
+});
+export type SubThreadSummary = z.infer<typeof subThreadSummary>;
 export const card = topic
   .pick({
     id: true,
@@ -343,6 +351,8 @@ export const card = topic
     panelist_bindings: z.record(panelistBinding).optional(),
     has_final_report: z.boolean().optional(),
     latest_report_title: z.string().nullable().optional(),
+    council_thread_id: z.string().nullable().optional(),
+    sub_threads: z.array(subThreadSummary).optional(),
   });
 export type Card = z.infer<typeof card>;
 export type Capabilities = ReturnType<

@@ -56,15 +56,223 @@ button[data-althing-owned="top"],
   line-height: 1.4;
   animation: althing-active 2s ease-in-out infinite;
 }
+
+/* Compact icon-only navigation rail (matches Codex Desktop native 36px rail icons + corner badge) */
+button[data-althing-owned="top"][data-althing-compact="true"] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  max-width: 36px;
+  padding: 0;
+  gap: 0;
+  margin-inline: auto;
+  border-radius: 12.5px;
+  color: var(--color-text-secondary-ghost, rgba(26, 28, 31, 0.55));
+  background: transparent;
+  flex: 0 0 auto;
+}
+button[data-althing-owned="top"][data-althing-compact="true"]:hover,
+button[data-althing-owned="top"][data-althing-compact="true"][aria-current="page"] {
+  color: var(--color-text-secondary-ghost-hover, var(--color-text-primary, inherit));
+  background: var(
+    --color-background-secondary-ghost-hover,
+    var(--color-token-list-hover, rgba(128, 128, 128, 0.14))
+  );
+}
+button[data-althing-owned="top"][data-althing-compact="true"] > svg {
+  width: 18px;
+  height: 18px;
+}
+button[data-althing-owned="top"][data-althing-compact="true"] > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+button[data-althing-owned="top"][data-althing-compact="true"] > small:not([hidden]) {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  box-sizing: border-box;
+  box-shadow: 0 0 0 1.5px var(--color-background-default, var(--color-token-bg-primary, light-dark(#fff, #202020)));
+}
+
+/* Council main thread: replace native agent icon with Althing icon without mutating Host nodes */
+[data-althing-main-thread] [data-codexhost-sidebar-agent-icon] {
+  display: none !important;
+}
+[data-althing-owned="thread-icon"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--icon-leading-size, 16px);
+  height: var(--icon-leading-size, 16px);
+  flex: none;
+  pointer-events: none;
+  color: light-dark(#2d7452, #6ac89c);
+}
+
+/* Hide redundant top-level council sub-agent rows (folded under their council / native tree) */
+[data-althing-folded-subthread="true"] {
+  display: none !important;
+}
+
+/* Project-level folded Althing group & nested collapsible council sub-agents */
 [data-althing-owned="group"] {
   margin-inline-start: 10px;
 }
-[data-althing-owned="group"] button[data-althing-owned="topic"],
-[data-althing-owned="group"] button[data-althing-owned="new"] {
-  padding-inline-start: 27px;
+button[data-althing-owned="group-header"] {
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 8px;
+}
+button[data-althing-owned="group-header"] > .althing-label {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+button[data-althing-owned="group-header"] > .althing-count {
+  flex: none;
+  border-radius: 999px;
+  padding: 0 6px;
+  min-width: 18px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  line-height: 1;
+  background: var(--color-background-secondary-ghost-hover, rgba(128, 128, 128, 0.14));
+  color: var(--color-text-secondary, inherit);
+}
+button[data-althing-owned="group-header"] > .althing-count[data-active="true"] {
+  background: #32825d;
+  color: #fff;
+}
+button[data-althing-owned="group-header"] > .althing-caret {
+  flex: none;
+  opacity: 0.65;
+  font-size: 12px;
+}
+
+[data-althing-owned="topic-row"] {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline-start: 16px;
+}
+[data-althing-owned="topic-row"] > button[data-althing-owned="topic"] {
+  flex: 1;
+  min-width: 0;
+  min-height: 27px;
+  padding: 4px 6px;
+  gap: 6px;
+}
+button[data-althing-owned="topic"] > .althing-topic-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button[data-althing-owned="topic"] > .althing-topic-meta {
+  flex: none;
+  font-size: 11px;
+  opacity: 0.65;
+}
+button[data-althing-owned="sub-toggle"] {
+  width: auto;
+  flex: none;
+  min-height: 24px;
+  padding: 2px 6px;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--color-text-secondary, inherit);
+  opacity: 0.8;
+}
+button[data-althing-owned="sub-toggle"]:hover {
+  opacity: 1;
+}
+
+[data-althing-owned="sub-list"] {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-inline-start: 24px;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--color-border-subtle, rgba(128, 128, 128, 0.2));
+}
+button[data-althing-owned="sub-thread"] {
+  min-height: 25px;
+  padding: 3px 6px;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-text-secondary, inherit);
+}
+button[data-althing-owned="sub-thread"] > .althing-sub-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+  background: currentColor;
+  opacity: 0.45;
+}
+button[data-althing-owned="sub-thread"] > .althing-sub-dot[data-status="running"],
+button[data-althing-owned="sub-thread"] > .althing-sub-dot[data-status="queued"] {
+  background: #32825d;
+  opacity: 1;
+  animation: althing-active 2s ease-in-out infinite;
+}
+button[data-althing-owned="sub-thread"] > .althing-sub-dot[data-status="failed"] {
+  background: #c94a38;
+  opacity: 1;
+}
+button[data-althing-owned="sub-thread"] > .althing-sub-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button[data-althing-owned="sub-thread"] > .althing-sub-harness {
+  flex: none;
+  font-size: 10px;
+  opacity: 0.6;
+}
+
+[data-althing-owned="group"] button[data-althing-owned="new"] {
+  padding-inline-start: 22px;
+  min-height: 26px;
+  font-size: 12px;
+  opacity: 0.8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-althing-owned="group"] button[data-althing-owned="new"]:hover {
+  opacity: 1;
 }
 @keyframes althing-active {
   50% {
@@ -72,7 +280,8 @@ button[data-althing-owned="top"],
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-althing-owned="top"] small {
+  [data-althing-owned="top"] small,
+  button[data-althing-owned="sub-thread"] > .althing-sub-dot {
     animation: none !important;
   }
 }

@@ -465,7 +465,14 @@ test("Embedded Codex Desktop (26.1120): top entry sits below New chat & Bot abov
       document.querySelector("#althing-header-bar")!.nextElementSibling,
       althingGroup,
     );
-    assert.match(althingGroup.textContent!, /议事厅 · 1/);
+    assert.equal(
+      althingGroup.querySelector(".althing-label")?.textContent,
+      "议事厅",
+    );
+    assert.equal(
+      althingGroup.querySelector(".althing-count")?.textContent,
+      "1",
+    );
 
     // 4. Collapsed project "Study" (leading <svg>, no rows) ALSO receives its council group!
     const studyGroup = await eventually(() =>
@@ -477,7 +484,14 @@ test("Embedded Codex Desktop (26.1120): top entry sits below New chat & Bot abov
       document.querySelector("#study-header")!.nextElementSibling,
       studyGroup,
     );
-    assert.match(studyGroup.textContent!, /议事厅 · 1/);
+    assert.equal(
+      studyGroup.querySelector(".althing-label")?.textContent,
+      "议事厅",
+    );
+    assert.equal(
+      studyGroup.querySelector(".althing-count")?.textContent,
+      "1",
+    );
 
     // 5. Clicking top "议事厅" opens overlay & marks aria-current="page"; clicking "新聊天" or "Bot" yields.
     fireEvent.click(top);
@@ -538,4 +552,274 @@ test("Embedded Codex Desktop (26.1120): top entry sits below New chat & Bot abov
     document.removeEventListener("keydown", hostKeydownProbe, true);
     dispose();
   }
+});
+
+test("Compact icon rail uses icon+badge only, swaps council main thread icon to Althing, folds sub-agent rows, and groups multiple project councils with default-collapsed sub-agents", async (t) => {
+  dom(t);
+  document.documentElement.lang = "zh-CN";
+  const h = mockUI();
+  const original = h.api.backend.invoke.bind(h.api.backend);
+  const baseCards = (await original(
+    "althing/topics/list",
+  )) as import("../src/frontend/types").Card[];
+  const items: typeof baseCards = [
+    {
+      ...baseCards[0],
+      id: "council-1",
+      title: "缓存架构评审",
+      status: "in_progress",
+      activeRunCount: 1,
+      progress_pct: 50,
+      projectCwd: "/projects/study",
+      projectLabel: "Study",
+      council_thread_id: "thr-main-1",
+      sub_threads: [
+        {
+          threadId: "thr-sub-codex",
+          label: "Codex · 系统架构师",
+          harnessId: "codex",
+          kind: "panelist",
+          status: "running",
+        },
+        {
+          threadId: "thr-sub-claude",
+          label: "Claude Code · 红队质询",
+          harnessId: "claude-code",
+          kind: "panelist",
+          status: "completed",
+        },
+      ],
+    },
+    {
+      ...baseCards[0],
+      id: "council-2",
+      title: "移动端 API 方案",
+      status: "completed",
+      activeRunCount: 0,
+      progress_pct: 100,
+      projectCwd: "/projects/study",
+      projectLabel: "Study",
+      council_thread_id: "thr-main-2",
+      sub_threads: [],
+    },
+  ];
+  const backend = {
+    invoke: async (method: string, p: any) => {
+      if (method === "althing/topics/list") return items;
+      if (method === "althing/codexhost/projects") {
+        return {
+          projects: [{ cwd: "/projects/study", name: "Study" }],
+          total: 1,
+          nextOffset: null,
+        };
+      }
+      if (method === "althing/codexhost/threads") {
+        return {
+          threads: [
+            { threadId: "thr-main-1", cwd: "/projects/study" },
+            { threadId: "thr-sub-codex", cwd: "/projects/study" },
+            { threadId: "thr-sub-claude", cwd: "/projects/study" },
+            { threadId: "thr-ordinary", cwd: "/projects/study" },
+          ],
+        };
+      }
+      if (method === "althing/events/since")
+        return { cursor: 0, events: [], activeRunCount: 1, runs: [] };
+      return original(method, p);
+    },
+  };
+
+  // Narrow icon rail (like Codex Desktop) + project sidebar containing main thread,
+  // two ungrouped sub-agent rows, a native-tree child row, and an ordinary chat.
+  document.body.innerHTML = `
+    <nav data-app-navigation-rail style="width: 52px;">
+      <div id="rail-col">
+        <button id="rail-home" type="button" data-sidebar-destination="home" aria-label="Home"><svg></svg></button>
+        <button id="rail-bot" type="button" data-sidebar-destination="automations" aria-label="Automations"><svg></svg></button>
+        <button id="rail-mcp" type="button" data-sidebar-destination="mcp" aria-label="MCP"><svg></svg></button>
+      </div>
+    </nav>
+    <aside>
+      <div data-app-action-sidebar-scroll>
+        <section id="proj-study">
+          <div id="study-header" data-sidebar-cycle-item role="button" aria-expanded="true">
+            <svg></svg><span>Study</span>
+          </div>
+          <div role="list">
+            <div role="listitem" id="li-main">
+              <div id="row-main" data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:thr-main-1">
+                <span data-codexhost-sidebar-agent-icon="codex"><svg class="native-codex"></svg></span>
+                <div data-thread-title-trigger><span data-thread-title>缓存架构评审</span></div>
+              </div>
+              <div data-codexhost-sidebar-tree-children>
+                <div id="row-tree-child" data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:thr-sub-claude">
+                  <span data-thread-title>Native Tree Child</span>
+                </div>
+              </div>
+            </div>
+            <div role="listitem" id="li-sub-codex">
+              <div id="row-sub-codex" data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:thr-sub-codex">
+                <span data-thread-title>Codex · 系统架构师</span>
+              </div>
+            </div>
+            <div role="listitem" id="li-ordinary">
+              <div id="row-ordinary" data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:thr-ordinary">
+                <span data-thread-title>Ordinary Chat</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </aside>
+  `;
+
+  const openedThreads: string[] = [];
+  const code = await readFile(
+    new URL("../dist/desktop/index.js", import.meta.url),
+    "utf8",
+  );
+  let definition: any;
+  new Script("(function(define){" + code + "\n})").runInThisContext()(
+    (d: any) => {
+      definition = d;
+    },
+  );
+  const { locale, onLocaleChange, ...desktopApi } = h.api;
+  const dispose = definition.activate({
+    ...desktopApi,
+    backend,
+    assets: { readDataUrl: h.api.assets.readDataUrl },
+    dom: {
+      mount: (
+        e: Element,
+        p: Element,
+        key: "prepend" | "append" | "before" | "after" = "append",
+      ) => p[key](e),
+    },
+    sidebar: {
+      observeRows: (fn: Function) => {
+        fn([
+          {
+            threadId: "thr-main-1",
+            isLocal: true,
+            element: document.querySelector("#row-main"),
+          },
+          {
+            threadId: "thr-sub-codex",
+            isLocal: true,
+            element: document.querySelector("#row-sub-codex"),
+          },
+          {
+            threadId: "thr-sub-claude",
+            isLocal: true,
+            element: document.querySelector("#row-tree-child"),
+          },
+          {
+            threadId: "thr-ordinary",
+            isLocal: true,
+            element: document.querySelector("#row-ordinary"),
+          },
+        ]);
+        return () => {};
+      },
+    },
+    navigate: {
+      openThread: async (id: string) => {
+        openedThreads.push(id);
+      },
+    },
+    track: () => {},
+  });
+
+  try {
+    // 1. Compact icon-only rail button mounted right after Automations with badge = 1.
+    const top = await eventually(() =>
+      document.querySelector<HTMLElement>('[data-althing-owned="top"]'),
+    );
+    assert.equal(top.dataset.althingCompact, "true");
+    assert.equal(document.querySelector("#rail-bot")!.nextElementSibling, top);
+    assert.equal(top.querySelector("small")?.textContent, "1");
+    assert.equal(top.getAttribute("aria-label"), "议事厅 (1)");
+
+    // 2. Main council thread icon swapped to Althing emblem (native Host span untouched).
+    const rowMain = document.querySelector<HTMLElement>("#row-main")!;
+    assert.equal(rowMain.dataset.althingMainThread, "council-1");
+    const althingIcon = rowMain.querySelector<HTMLElement>(
+      '[data-althing-owned="thread-icon"]',
+    );
+    assert.ok(althingIcon?.querySelector("svg"));
+    assert.ok(rowMain.querySelector("[data-codexhost-sidebar-agent-icon]"));
+
+    // 3. Top-level sub-agent row is folded; native-tree child & ordinary chat stay untouched.
+    assert.equal(
+      document.querySelector<HTMLElement>("#li-sub-codex")!.dataset
+        .althingFoldedSubthread,
+      "true",
+    );
+    assert.equal(
+      document.querySelector<HTMLElement>("#row-tree-child")!.dataset
+        .althingFoldedSubthread,
+      undefined,
+    );
+    assert.equal(
+      document.querySelector<HTMLElement>("#li-ordinary")!.dataset
+        .althingFoldedSubthread,
+      undefined,
+    );
+
+    // 4. Both councils under Study fold into ONE project Althing group (default collapsed, count = 2).
+    const group = await eventually(() =>
+      document.querySelector<HTMLElement>(
+        '#proj-study [data-althing-owned="group"]',
+      ),
+    );
+    assert.equal(
+      document.querySelectorAll('#proj-study [data-althing-owned="group"]').length,
+      1,
+    );
+    assert.equal(group.querySelector(".althing-count")?.textContent, "2");
+    assert.equal(group.querySelector(".althing-count")?.getAttribute("data-active"), "true");
+    assert.equal(group.querySelector('[data-althing-owned="topic"]'), null);
+
+    // Expand project group -> see 2 councils, sub-agents default collapsed!
+    fireEvent.click(group.querySelector('[data-althing-owned="group-header"]')!);
+    await eventually(
+      () => group.querySelectorAll('[data-althing-owned="topic"]').length === 2,
+    );
+    assert.equal(group.querySelector('[data-althing-owned="sub-list"]'), null);
+    const subToggle = group.querySelector<HTMLButtonElement>(
+      '[data-althing-owned="sub-toggle"]',
+    )!;
+    assert.equal(subToggle.getAttribute("aria-expanded"), "false");
+    assert.match(subToggle.textContent!, /2/);
+
+    // Expand sub-agents -> click child expert -> opens sub-agent thread directly!
+    fireEvent.click(subToggle);
+    const subButtons = await eventually(() => {
+      const list = group.querySelectorAll<HTMLButtonElement>(
+        '[data-althing-owned="sub-thread"]',
+      );
+      return list.length === 2 ? list : null;
+    });
+    assert.match(subButtons[0].textContent!, /Codex · 系统架构师/);
+    fireEvent.click(subButtons[0]);
+    await eventually(() => openedThreads[0] === "thr-sub-codex");
+  } finally {
+    dispose();
+  }
+
+  // Dispose cleans up all main-thread & folded-subthread markers cleanly.
+  assert.equal(
+    document.querySelector<HTMLElement>("#row-main")!.dataset.althingMainThread,
+    undefined,
+  );
+  assert.equal(
+    document.querySelector('[data-althing-owned="thread-icon"]'),
+    null,
+  );
+  assert.equal(
+    document.querySelector<HTMLElement>("#li-sub-codex")!.dataset
+      .althingFoldedSubthread,
+    undefined,
+  );
 });

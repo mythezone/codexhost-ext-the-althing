@@ -114,6 +114,7 @@ type State = {
   project_label: string;
   panelist_threads: Record<string, Config>;
   moderator_config?: Config;
+  council_thread_id?: string | null;
   auto_dispatch?: boolean;
   auto_assign_roles?: boolean;
   interjections?: ChairInterjection[];
@@ -803,15 +804,34 @@ export class Orchestrator {
           ["critique", "rebuttal"].includes(r.roundType ?? "")
             ? s.panelist_threads[r.panelistId]?.threadId
             : null;
+        const parentThreadId =
+          s.council_thread_id || s.moderator_config?.threadId || undefined;
+        let taskName: string;
+        if (r.kind === "panelist") {
+          const seat = c.tree.panelists.find((p) => p.id === r.panelistId);
+          const name =
+            r.attribution?.panelist_name ||
+            seat?.name ||
+            r.panelistId ||
+            "Expert";
+          const role = r.attribution?.role || seat?.role || "";
+          taskName = (role ? name + " · " + role : name).slice(0, 120);
+        } else if (!parentThreadId) {
+          taskName = c.tree.title.slice(0, 120);
+        } else {
+          taskName = (r.kind + " · " + c.tree.title).slice(0, 120);
+        }
         return {
           r: { ...r },
           thread,
+          parentThreadId,
+          taskName,
           cwd: s.project_cwd,
           task: r.threadId ? null : this.task(c, r),
         };
       });
       if (!job || this.disposed) return;
-      const { r, thread, cwd, task } = job;
+      const { r, thread, parentThreadId, taskName, cwd, task } = job;
       if (r.cancelRequested && (r.threadId || thread)) {
         if (r.threadId) {
           try {
@@ -828,6 +848,7 @@ export class Orchestrator {
       }
       if (!r.threadId) {
         let receipt: { threadId: string; turnId?: string };
+        let clearedStaleParent = false;
         if (thread) {
           const before = await this.bridge.readThread(thread);
           if (
@@ -856,23 +877,58 @@ export class Orchestrator {
             }
             throw e;
           }
-        } else
-          receipt = await this.bridge.delegateStart({
+        } else {
+          const startReq = {
             harness: r.harnessId,
             cwd,
             model: r.model ?? undefined,
             thinking: r.thinking,
             task: task!,
-            taskName: r.kind + " · " + (r.panelistId ?? r.topicId),
+            taskName,
             refs: r.refs ?? [],
             requestId: r.id,
-          });
+          };
+          if (parentThreadId) {
+            try {
+              receipt = await this.bridge.delegateStart({
+                ...startReq,
+                parentThreadId,
+              });
+            } catch (e) {
+              if (
+                e instanceof HostError &&
+                !e.transient &&
+                /parent|thread.*not.?found|unknown.*thread/i.test(e.message)
+              ) {
+                clearedStaleParent = true;
+                receipt = await this.bridge.delegateStart({
+                  ...startReq,
+                  requestId: r.id + "-root",
+                });
+              } else {
+                throw e;
+              }
+            }
+          } else {
+            receipt = await this.bridge.delegateStart(startReq);
+          }
+        }
         if (!receipt.threadId) throw Error("Host returned no Thread ID");
         await this.edit(tid, rid, (c, r, s) => {
           update(c, r, {
             threadId: receipt.threadId,
             ...(receipt.turnId ? { turnId: receipt.turnId } : {}),
           });
+          if (clearedStaleParent) {
+            s.council_thread_id = null;
+            if (s.moderator_config) s.moderator_config.threadId = null;
+          }
+          if (r.kind !== "panelist" && !s.council_thread_id) {
+            s.council_thread_id = receipt.threadId;
+            if (s.moderator_config) {
+              s.moderator_config.threadId = receipt.threadId;
+            }
+          }
           if (
             r.panelistId &&
             (!s.panelist_threads[r.panelistId] ||

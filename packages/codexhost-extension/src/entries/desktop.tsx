@@ -64,12 +64,12 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, kind: string) {
   return el;
 }
 
-function icon() {
+function icon(size = 16) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"),
     path = document.createElementNS(svg.namespaceURI, "path");
   svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", "16");
-  svg.setAttribute("height", "16");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
   svg.setAttribute("aria-hidden", "true");
   path.setAttribute(
     "d",
@@ -79,6 +79,38 @@ function icon() {
   svg.append(path);
   return svg;
 }
+
+function threadRowAnchor(row: HTMLElement): {
+  target: Element;
+  position: "before" | "after";
+} | null {
+  const agentIcon = row.querySelector("[data-codexhost-sidebar-agent-icon]");
+  if (agentIcon) return { target: agentIcon, position: "after" };
+  const titleTrigger = row.querySelector<HTMLElement>(
+    "[data-thread-title-trigger]",
+  );
+  if (titleTrigger) {
+    const view = row.ownerDocument.defaultView;
+    const style = titleTrigger.parentElement
+      ? view?.getComputedStyle?.(titleTrigger.parentElement)
+      : null;
+    if (
+      style?.display?.includes("flex") &&
+      !style.flexDirection.startsWith("column")
+    ) {
+      return { target: titleTrigger, position: "before" };
+    }
+    const innerTitle = titleTrigger.querySelector("[data-thread-title]");
+    if (innerTitle) return { target: innerTitle, position: "before" };
+    return { target: titleTrigger, position: "before" };
+  }
+  const title = row.querySelector("[data-thread-title]");
+  if (title) return { target: title, position: "before" };
+  return null;
+}
+
+const ACTIVE_THREAD_SELECTOR =
+  '[data-app-action-sidebar-thread-active],[data-app-action-sidebar-thread-selected],[aria-current],[aria-selected="true"],[data-active="true"],[data-selected="true"]';
 
 function isAlreadyMounted(
   node: Element,
@@ -122,7 +154,10 @@ function activate(api: Desktop) {
       Element,
       { box: HTMLElement; target: Element; position: "after" | "append"; signature: string }
     >(),
-    expanded = new Map<string, boolean>();
+    expanded = new Map<string, boolean>(),
+    expandedTopics = new Map<string, boolean>(),
+    decoratedMainRows = new Set<HTMLElement>(),
+    foldedRows = new Set<HTMLElement>();
   let overlay: HTMLElement | undefined,
     unmount: (() => void) | undefined,
     resize: ResizeObserver | undefined,
@@ -260,12 +295,119 @@ function activate(api: Desktop) {
     }
   }
 
+  function syncThreadDecorations(scroll: Element | null) {
+    const mainByThread = new Map<string, Card>();
+    const subThreadSet = new Set<string>();
+    for (const c of cards) {
+      const mainId = normalizeThreadId(c.council_thread_id);
+      if (mainId) mainByThread.set(mainId, c);
+    }
+    for (const c of cards) {
+      for (const sub of c.sub_threads ?? []) {
+        const subId = normalizeThreadId(sub.threadId);
+        if (subId && !mainByThread.has(subId)) subThreadSet.add(subId);
+      }
+    }
+
+    const rowPairs = new Map<HTMLElement, string>();
+    for (const r of rows) {
+      const norm = normalizeThreadId(r.threadId);
+      if (norm && r.element.isConnected) rowPairs.set(r.element, norm);
+    }
+    if (scroll) {
+      scroll.querySelectorAll<HTMLElement>(ROW_SELECTOR).forEach((el) => {
+        if (rowPairs.has(el)) return;
+        const norm = normalizeThreadId(
+          el.getAttribute("data-app-action-sidebar-thread-id"),
+        );
+        if (norm) rowPairs.set(el, norm);
+      });
+    }
+
+    const activeComposerId = normalizeThreadId(
+      document
+        .querySelector("[data-above-composer-conversation-id]")
+        ?.getAttribute("data-above-composer-conversation-id"),
+    );
+
+    const nextMain = new Set<HTMLElement>();
+    const nextFolded = new Set<HTMLElement>();
+    const althingLabel = translate("The Althing", "议事厅");
+
+    for (const [el, normId] of rowPairs) {
+      const mainTopic = mainByThread.get(normId);
+      if (mainTopic) {
+        nextMain.add(el);
+        if (el.dataset.althingMainThread !== mainTopic.id) {
+          el.dataset.althingMainThread = mainTopic.id;
+        }
+        const anchor = threadRowAnchor(el);
+        if (anchor) {
+          const existing = el.querySelector<HTMLElement>(
+            '[data-althing-owned="thread-icon"]',
+          );
+          const badge = existing ?? element("span", "thread-icon");
+          if (!existing) {
+            badge.setAttribute("role", "img");
+            badge.append(icon(14));
+          }
+          const tip = `${althingLabel} · ${mainTopic.title}`;
+          if (badge.getAttribute("aria-label") !== tip) {
+            badge.setAttribute("aria-label", tip);
+            badge.title = tip;
+          }
+          if (!isAlreadyMounted(badge, anchor.target, anchor.position)) {
+            api.dom.mount(badge, anchor.target, anchor.position);
+          }
+        }
+        continue;
+      }
+
+      if (subThreadSet.has(normId) && !el.closest(foreign)) {
+        const isActive =
+          (activeComposerId && activeComposerId === normId) ||
+          el.matches(ACTIVE_THREAD_SELECTOR) ||
+          Boolean(el.querySelector(ACTIVE_THREAD_SELECTOR));
+        if (!isActive) {
+          const candidate = el.closest<HTMLElement>('[role="listitem"]') || el;
+          if (
+            candidate.querySelectorAll(ROW_SELECTOR).length === 1 &&
+            !candidate.querySelector(owned)
+          ) {
+            nextFolded.add(candidate);
+            if (candidate.dataset.althingFoldedSubthread !== "true") {
+              candidate.dataset.althingFoldedSubthread = "true";
+            }
+          }
+        }
+      }
+    }
+
+    for (const el of decoratedMainRows) {
+      if (!nextMain.has(el)) {
+        delete el.dataset.althingMainThread;
+        el.querySelector('[data-althing-owned="thread-icon"]')?.remove();
+      }
+    }
+    decoratedMainRows.clear();
+    for (const el of nextMain) decoratedMainRows.add(el);
+
+    for (const el of foldedRows) {
+      if (!nextFolded.has(el)) {
+        delete el.dataset.althingFoldedSubthread;
+      }
+    }
+    foldedRows.clear();
+    for (const el of nextFolded) foldedRows.add(el);
+  }
+
   function update() {
     frame = 0;
     if (ctrl.signal.aborted) return;
     place();
     const scroll = document.querySelector(sidebar),
       placement = findTopPlacement(document, owned, foreign);
+    syncThreadDecorations(scroll);
     if (!placement) {
       top.remove();
       for (const { box } of groups.values()) box.remove();
@@ -288,22 +430,30 @@ function activate(api: Desktop) {
       : "";
 
     if (topVisibility === "always" || (topVisibility === "active" && n > 0)) {
-      applySampledStyle(top, placement.styleSource || nativeLabel);
-      if (placement.styleSource) {
-        const navStyle = window.getComputedStyle(placement.styleSource);
-        if (
-          navStyle.minHeight &&
-          navStyle.minHeight !== "0px" &&
-          top.style.minHeight !== navStyle.minHeight
-        ) {
-          top.style.minHeight = navStyle.minHeight;
-        }
-        if (
-          navStyle.borderRadius &&
-          navStyle.borderRadius !== "0px" &&
-          top.style.borderRadius !== navStyle.borderRadius
-        ) {
-          top.style.borderRadius = navStyle.borderRadius;
+      if (placement.compact) {
+        top.dataset.althingCompact = "true";
+        top.style.fontSize = "";
+        top.style.minHeight = "";
+        top.style.borderRadius = "";
+      } else {
+        delete top.dataset.althingCompact;
+        applySampledStyle(top, placement.styleSource || nativeLabel);
+        if (placement.styleSource) {
+          const navStyle = window.getComputedStyle(placement.styleSource);
+          if (
+            navStyle.minHeight &&
+            navStyle.minHeight !== "0px" &&
+            top.style.minHeight !== navStyle.minHeight
+          ) {
+            top.style.minHeight = navStyle.minHeight;
+          }
+          if (
+            navStyle.borderRadius &&
+            navStyle.borderRadius !== "0px" &&
+            top.style.borderRadius !== navStyle.borderRadius
+          ) {
+            top.style.borderRadius = navStyle.borderRadius;
+          }
         }
       }
       if (!isAlreadyMounted(top, placement.anchor, placement.position)) {
@@ -313,7 +463,12 @@ function activate(api: Desktop) {
       top.remove();
     }
 
+    const tipText = n ? `${title} (${n})` : title;
     if (topText.textContent !== title) topText.textContent = title;
+    if (top.getAttribute("aria-label") !== tipText) {
+      top.setAttribute("aria-label", tipText);
+      top.title = tipText;
+    }
     if (pill.hidden !== !n) pill.hidden = !n;
     const pillText = n ? String(n) : "";
     if (pill.textContent !== pillText) pill.textContent = pillText;
@@ -357,9 +512,11 @@ function activate(api: Desktop) {
       seen.add(key);
       visible.add(anchor);
       const isOpen = expanded.get(p.cwd) ?? saved(p.cwd);
+      const hasActiveInProject = topics.some(activeCouncil);
       const signature = JSON.stringify([
         p.cwd,
         isOpen,
+        hasActiveInProject,
         title,
         topics.map((c) => [
           c.id,
@@ -367,6 +524,13 @@ function activate(api: Desktop) {
           c.progress_pct,
           c.activeRunCount,
           c.status,
+          Boolean(expandedTopics.get(c.id)),
+          (c.sub_threads ?? []).map((st) => [
+            st.threadId,
+            st.label,
+            st.harnessId,
+            st.status,
+          ]),
         ]),
       ]);
       const mountSpec = mountTargetForProjectAnchor(anchor, ROW_SELECTOR);
@@ -394,10 +558,18 @@ function activate(api: Desktop) {
       const header = element("button", "group-header");
       header.type = "button";
       header.setAttribute("aria-expanded", String(isOpen));
-      header.append(
-        icon(),
-        title + " · " + topics.length + " " + (isOpen ? "⌄" : "›"),
-      );
+      const groupLabel = document.createElement("span");
+      groupLabel.className = "althing-label";
+      groupLabel.textContent = title;
+      const groupCount = document.createElement("small");
+      groupCount.className = "althing-count";
+      groupCount.dataset.active = String(hasActiveInProject);
+      groupCount.textContent = String(topics.length);
+      const caret = document.createElement("span");
+      caret.className = "althing-caret";
+      caret.setAttribute("aria-hidden", "true");
+      caret.textContent = isOpen ? "⌄" : "›";
+      header.append(icon(15), groupLabel, groupCount, caret);
       header.onclick = () => {
         expanded.set(p.cwd, !isOpen);
         try {
@@ -411,16 +583,76 @@ function activate(api: Desktop) {
       g.box.replaceChildren(header);
       if (isOpen) {
         for (const c of topics) {
+          const item = element("div", "topic-item");
+          const rowBox = element("div", "topic-row");
           const b = element("button", "topic");
           b.type = "button";
-          b.textContent =
-            (activeCouncil(c) ? "● " : "") +
-            c.title +
-            " · " +
-            c.progress_pct +
-            "%";
+          const titleSpan = document.createElement("span");
+          titleSpan.className = "althing-topic-title";
+          titleSpan.textContent = (activeCouncil(c) ? "● " : "") + c.title;
+          const metaSpan = document.createElement("small");
+          metaSpan.className = "althing-topic-meta";
+          metaSpan.textContent = c.progress_pct + "%";
+          b.title = `${c.title} · ${c.progress_pct}%`;
+          b.append(titleSpan, metaSpan);
           b.onclick = () => open({ topicId: c.id, projectCwd: p.cwd });
-          g.box.append(b);
+          rowBox.append(b);
+
+          const subs = c.sub_threads ?? [];
+          const subOpen = expandedTopics.get(c.id) === true;
+          if (subs.length > 0) {
+            const toggle = element("button", "sub-toggle");
+            toggle.type = "button";
+            toggle.setAttribute("aria-expanded", String(subOpen));
+            const toggleLabel =
+              (subOpen
+                ? translate("Collapse expert threads", "收起子专家对话")
+                : translate("Expand expert threads", "展开子专家对话")) +
+              ` (${subs.length})`;
+            toggle.setAttribute("aria-label", toggleLabel);
+            toggle.title = toggleLabel;
+            toggle.textContent = `${subOpen ? "⌄" : "›"} ${subs.length}`;
+            toggle.onclick = (e) => {
+              e.stopPropagation();
+              expandedTopics.set(c.id, !subOpen);
+              schedule();
+            };
+            rowBox.append(toggle);
+          }
+
+          item.append(rowBox);
+
+          if (subs.length > 0 && subOpen) {
+            const subList = element("div", "sub-list");
+            for (const sub of subs) {
+              const sb = element("button", "sub-thread");
+              sb.type = "button";
+              const dot = document.createElement("span");
+              dot.className = "althing-sub-dot";
+              dot.dataset.status = sub.status;
+              dot.setAttribute("aria-hidden", "true");
+              const slabel = document.createElement("span");
+              slabel.className = "althing-sub-label";
+              slabel.textContent = sub.label;
+              sb.append(dot, slabel);
+              if (sub.harnessId) {
+                const htag = document.createElement("small");
+                htag.className = "althing-sub-harness";
+                htag.textContent = sub.harnessId;
+                sb.append(htag);
+              }
+              sb.title = sub.harnessId
+                ? `${sub.label} (${sub.harnessId})`
+                : sub.label;
+              sb.onclick = () => {
+                close();
+                void api.navigate.openThread(sub.threadId);
+              };
+              subList.append(sb);
+            }
+            item.append(subList);
+          }
+          g.box.append(item);
         }
         const create = element("button", "new");
         create.type = "button";
@@ -447,6 +679,11 @@ function activate(api: Desktop) {
       changes.some((c) => {
         const target = c.target as Element;
         if (target.closest?.(owned)) return false;
+        if (
+          c.type === "attributes" &&
+          c.attributeName === "data-above-composer-conversation-id"
+        )
+          return true;
         const changed = [...c.addedNodes, ...c.removedNodes];
         if (target.closest?.(sidebarRegion))
           return (
@@ -472,7 +709,12 @@ function activate(api: Desktop) {
       "data-app-action-sidebar-project-label",
       "data-app-action-sidebar-project-collapsed",
       "data-app-action-sidebar-section-collapsed",
+      "data-above-composer-conversation-id",
+      "data-app-action-sidebar-thread-active",
+      "data-app-action-sidebar-thread-selected",
       "aria-expanded",
+      "aria-current",
+      "aria-selected",
     ],
   });
 
@@ -606,7 +848,11 @@ function activate(api: Desktop) {
       close();
   }
 
-  window.addEventListener("resize", place);
+  const onResize = () => {
+    place();
+    schedule();
+  };
+  window.addEventListener("resize", onResize);
   document.addEventListener("click", native, true);
   sync();
   watchEvents(rpc, document, ctrl.signal, () => {
@@ -626,10 +872,19 @@ function activate(api: Desktop) {
     offSettings();
     offAppearance();
     top.remove();
+    for (const el of decoratedMainRows) {
+      delete el.dataset.althingMainThread;
+      el.querySelector('[data-althing-owned="thread-icon"]')?.remove();
+    }
+    decoratedMainRows.clear();
+    for (const el of foldedRows) {
+      delete el.dataset.althingFoldedSubthread;
+    }
+    foldedRows.clear();
     for (const { box } of groups.values()) box.remove();
     groups.clear();
     document.removeEventListener("click", native, true);
-    window.removeEventListener("resize", place);
+    window.removeEventListener("resize", onResize);
     api.signal.removeEventListener("abort", dispose);
   }
   api.track(dispose);

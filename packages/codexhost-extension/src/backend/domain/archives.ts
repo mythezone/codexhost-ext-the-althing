@@ -284,9 +284,32 @@ export function restoreArchive(
                   return item;
                 })
               : undefined;
+            const modCfg =
+              host.moderator_config &&
+              typeof host.moderator_config === "object" &&
+              !Array.isArray(host.moderator_config)
+                ? input(host.moderator_config)
+                : null;
             metadata.codexhost = {
               ...host,
               runs,
+              ...(host.council_thread_id
+                ? {
+                    archivedCouncilThreadId: host.council_thread_id,
+                    council_thread_id: null,
+                  }
+                : {}),
+              ...(modCfg
+                ? {
+                    moderator_config: {
+                      ...modCfg,
+                      ...(modCfg.threadId
+                        ? { archivedThreadId: modCfg.threadId }
+                        : {}),
+                      threadId: null,
+                    },
+                  }
+                : {}),
               ...(interjections ? { interjections } : {}),
               panelist_threads: Object.fromEntries(
                 Object.entries(threads).map(([key, value]) => {

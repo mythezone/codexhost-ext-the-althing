@@ -1002,3 +1002,236 @@ test("chromium embedded Codex Desktop (26.1120): sidebar placement below New cha
   await page.locator("#nav-new").click();
   await overlay.waitFor({ state: "detached" });
 });
+
+test("chromium narrow icon rail renders 36px icon+badge only, swaps council main thread icon, and folds sub-agents", async (t) => {
+  const desktopJs = await readFile(
+    new URL("../../dist/desktop/index.js", import.meta.url),
+    "utf8",
+  );
+  const desktopCss = await readFile(
+    new URL("../../dist/desktop/style.css", import.meta.url),
+    "utf8",
+  );
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const ctx = await browser.newContext({
+    viewport: { width: 1180, height: 760 },
+    locale: "zh-CN",
+  });
+  const page = await ctx.newPage();
+
+  const sampleCards = [
+    {
+      id: "c-rail-1",
+      title: "缓存方案评审",
+      subtitle: "",
+      description: "",
+      status: "in_progress",
+      protocol_id: "council-standard",
+      progress_pct: 40,
+      current_activity: "",
+      domain_tags: [],
+      panelists: [],
+      final_report_id: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      agenda_count: 1,
+      completed_agendas: 0,
+      sub_agenda_count: 1,
+      completed_sub_agendas: 0,
+      contribution_count: 0,
+      report_count: 0,
+      archive_count: 0,
+      active_agendas: [],
+      projectCwd: "/projects/study",
+      projectLabel: "Study",
+      latest_archive: null,
+      activeRunCount: 1,
+      council_thread_id: "thr-main-1",
+      sub_threads: [
+        {
+          threadId: "thr-sub-1",
+          label: "Codex · 架构师",
+          harnessId: "codex",
+          kind: "panelist",
+          status: "running",
+        },
+        {
+          threadId: "thr-sub-2",
+          label: "Claude · 红队",
+          harnessId: "claude-code",
+          kind: "panelist",
+          status: "completed",
+        },
+      ],
+    },
+    {
+      id: "c-rail-2",
+      title: "移动端协议演进",
+      subtitle: "",
+      description: "",
+      status: "completed",
+      protocol_id: "rapid-panel",
+      progress_pct: 100,
+      current_activity: "",
+      domain_tags: [],
+      panelists: [],
+      final_report_id: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      agenda_count: 1,
+      completed_agendas: 1,
+      sub_agenda_count: 1,
+      completed_sub_agendas: 1,
+      contribution_count: 2,
+      report_count: 1,
+      archive_count: 0,
+      active_agendas: [],
+      projectCwd: "/projects/study",
+      projectLabel: "Study",
+      latest_archive: null,
+      activeRunCount: 0,
+      council_thread_id: null,
+      sub_threads: [],
+    },
+  ];
+
+  await page.exposeFunction("invoke", async (method: string) => {
+    if (method === "althing/topics/list") return sampleCards;
+    if (method === "althing/codexhost/projects") {
+      return {
+        projects: [{ cwd: "/projects/study", name: "Study" }],
+        total: 1,
+        nextOffset: null,
+      };
+    }
+    if (method === "althing/codexhost/threads") {
+      return {
+        threads: [
+          { threadId: "thr-main-1", cwd: "/projects/study" },
+          { threadId: "thr-sub-1", cwd: "/projects/study" },
+        ],
+      };
+    }
+    if (method === "althing/events/since")
+      return { cursor: 0, events: [], activeRunCount: 1, runs: [] };
+    return {};
+  });
+  await page.exposeFunction("readDataUrl", async () => "data:image/png;base64,");
+
+  await page.setContent(`<!doctype html>
+    <html lang="zh-CN">
+      <head>
+        <meta charset="utf-8" />
+        <style>
+          html, body { margin: 0; padding: 0; height: 100%; font: 13px/1.4 -apple-system, sans-serif; display: flex; }
+          nav[data-app-navigation-rail] {
+            width: 52px; box-sizing: border-box; flex: none; display: flex; flex-direction: column; align-items: center;
+            padding: 12px 0; border-right: 1px solid #e5e5e5; background: #fafafa;
+          }
+          #rail-col { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; }
+          #rail-col > button:not([data-althing-owned]) {
+            width: 36px; height: 36px; border: 0; border-radius: 12.5px; background: transparent;
+            display: inline-flex; align-items: center; justify-content: center;
+          }
+          aside { width: 240px; flex: none; border-right: 1px solid #e5e5e5; padding: 8px; box-sizing: border-box; }
+          [data-app-action-sidebar-thread-row] { display: flex; align-items: center; gap: 6px; padding: 4px 6px; }
+          ${desktopCss}
+        </style>
+      </head>
+      <body>
+        <nav data-app-navigation-rail>
+          <div id="rail-col">
+            <button id="rail-home" type="button" data-sidebar-destination="home" aria-label="Home"><svg width="18" height="18"></svg></button>
+            <button id="rail-bot" type="button" data-sidebar-destination="automations" aria-label="Automations"><svg width="18" height="18"></svg></button>
+            <button id="rail-mcp" type="button" data-sidebar-destination="mcp" aria-label="MCP"><svg width="18" height="18"></svg></button>
+          </div>
+        </nav>
+        <aside>
+          <div data-app-action-sidebar-scroll>
+            <section id="proj-study">
+              <div id="study-header" data-sidebar-cycle-item role="button" aria-expanded="true"><span>Study</span></div>
+              <div role="list">
+                <div role="listitem" id="li-main">
+                  <div id="row-main" data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:thr-main-1">
+                    <span id="native-icon" data-codexhost-sidebar-agent-icon="codex" style="width:16px;height:16px;display:inline-flex;"><svg width="14" height="14"></svg></span>
+                    <div data-thread-title-trigger><span data-thread-title>缓存方案评审</span></div>
+                  </div>
+                </div>
+                <div role="listitem" id="li-sub">
+                  <div id="row-sub" data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:thr-sub-1">
+                    <span data-thread-title>Codex · 架构师</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </aside>
+        <main style="flex:1;"></main>
+      </body>
+    </html>`);
+
+  await page.addScriptTag({
+    content: `
+      var __def;
+      (function (define) { ${desktopJs}\n })(function (d) { __def = d; });
+      var __ctrl = new AbortController();
+      __def.activate({
+        signal: __ctrl.signal,
+        backend: { invoke: function (m, p) { return window.invoke(m, p); } },
+        assets: { readDataUrl: function () { return window.readDataUrl(); } },
+        storage: { get: async function () { return {}; }, onChange: function () { return function () {}; } },
+        dom: { mount: function (el, parent, pos) { parent[pos || "append"](el); } },
+        sidebar: {
+          observeRows: function (cb) {
+            cb([
+              { element: document.querySelector("#row-main"), threadId: "thr-main-1", isLocal: true },
+              { element: document.querySelector("#row-sub"), threadId: "thr-sub-1", isLocal: true }
+            ]);
+            return function () {};
+          }
+        },
+        navigate: { openThread: async function () {} },
+        track: function () {}
+      });
+    `,
+  });
+
+  await page.locator('[data-althing-owned="top"][data-althing-compact="true"]').waitFor();
+  const metrics = await page.evaluate(() => {
+    const rail = document.querySelector("nav[data-app-navigation-rail]")!.getBoundingClientRect();
+    const top = document.querySelector<HTMLElement>('[data-althing-owned="top"]')!;
+    const topRect = top.getBoundingClientRect();
+    const badgeRect = top.querySelector("small")!.getBoundingClientRect();
+    const nativeIconDisplay = getComputedStyle(document.querySelector("#native-icon")!).display;
+    const althingIconRect = document
+      .querySelector('#row-main [data-althing-owned="thread-icon"]')!
+      .getBoundingClientRect();
+    const subRowDisplay = getComputedStyle(document.querySelector("#li-sub")!).display;
+    const groupCount = document.querySelectorAll('#proj-study [data-althing-owned="group"]').length;
+    const groupBadge = document.querySelector('#proj-study .althing-count')?.textContent;
+    return {
+      railWidth: Math.round(rail.width),
+      topWidth: Math.round(topRect.width),
+      topHeight: Math.round(topRect.height),
+      staysInsideRail: topRect.left >= rail.left && topRect.right <= rail.right + 1,
+      badgeInsideTop: badgeRect.right <= topRect.right + 2 && badgeRect.width <= 22,
+      nativeIconDisplay,
+      althingIconVisible: althingIconRect.width >= 14 && althingIconRect.height >= 14,
+      subRowDisplay,
+      groupCount,
+      groupBadge,
+    };
+  });
+
+  assert.equal(metrics.railWidth, 52);
+  assert.equal(metrics.topWidth, 36);
+  assert.equal(metrics.topHeight, 36);
+  assert.equal(metrics.staysInsideRail, true);
+  assert.equal(metrics.badgeInsideTop, true);
+  assert.equal(metrics.nativeIconDisplay, "none");
+  assert.equal(metrics.althingIconVisible, true);
+  assert.equal(metrics.subRowDisplay, "none");
+  assert.equal(metrics.groupCount, 1);
+  assert.equal(metrics.groupBadge, "2");
+});

@@ -562,6 +562,90 @@ export function toCard(t: StoredTopic): Card {
     final_report_id || t.reports.some((r) => r.report_type === "final"),
   );
   const latest_report_title = t.reports.length ? t.reports.at(-1)!.title : null;
+  const rawRuns = Array.isArray(host.runs)
+    ? (host.runs as Record<string, unknown>[])
+    : [];
+  const modCfg =
+    host.moderator_config &&
+    typeof host.moderator_config === "object" &&
+    !Array.isArray(host.moderator_config)
+      ? (host.moderator_config as Record<string, unknown>)
+      : null;
+  const explicitCouncilThread =
+    typeof host.council_thread_id === "string" && host.council_thread_id.trim()
+      ? host.council_thread_id.trim()
+      : typeof modCfg?.threadId === "string" && modCfg.threadId.trim()
+        ? modCfg.threadId.trim()
+        : null;
+  const moderatorRunThread =
+    rawRuns.find(
+      (r) =>
+        r?.kind === "plan" &&
+        typeof r.threadId === "string" &&
+        r.threadId.trim(),
+    )?.threadId ??
+    rawRuns.find(
+      (r) =>
+        r?.kind !== "panelist" &&
+        typeof r?.threadId === "string" &&
+        r.threadId.trim(),
+    )?.threadId ??
+    null;
+  const council_thread_id =
+    explicitCouncilThread ||
+    (typeof moderatorRunThread === "string" && moderatorRunThread.trim()
+      ? moderatorRunThread.trim()
+      : null);
+
+  const subByThread = new Map<
+    string,
+    {
+      threadId: string;
+      label: string;
+      harnessId: string;
+      kind: "panelist" | "moderator";
+      status: string;
+    }
+  >();
+  for (const r of rawRuns) {
+    const tid = typeof r?.threadId === "string" ? r.threadId.trim() : "";
+    if (!tid || tid === council_thread_id) continue;
+    const isPanelist = r?.kind === "panelist";
+    const pid = typeof r?.panelistId === "string" ? r.panelistId : "";
+    const seat = pid ? panelists.find((p) => p.id === pid) : undefined;
+    const attr =
+      r?.attribution &&
+      typeof r.attribution === "object" &&
+      !Array.isArray(r.attribution)
+        ? (r.attribution as Record<string, unknown>)
+        : null;
+    const label = isPanelist
+      ? String(attr?.panelist_name || seat?.name || pid || "Expert")
+      : String(
+          (t.moderator.name || "Moderator") +
+            (typeof r?.kind === "string" ? " · " + r.kind : ""),
+        );
+    subByThread.set(tid, {
+      threadId: tid,
+      label,
+      harnessId: String(r?.harnessId || seat?.provider || ""),
+      kind: isPanelist ? "panelist" : "moderator",
+      status: String(r?.status || "completed"),
+    });
+  }
+  for (const [pid, binding] of Object.entries(panelist_bindings)) {
+    const tid = binding.threadId?.trim();
+    if (!tid || tid === council_thread_id || subByThread.has(tid)) continue;
+    const seat = panelists.find((p) => p.id === pid);
+    subByThread.set(tid, {
+      threadId: tid,
+      label: seat?.name || pid,
+      harnessId: binding.harnessId,
+      kind: "panelist",
+      status: "completed",
+    });
+  }
+  const sub_threads = [...subByThread.values()].slice(0, 24);
   return {
     id,
     title,
@@ -580,13 +664,13 @@ export function toCard(t: StoredTopic): Card {
     projectCwd: String(host.project_cwd ?? ""),
     projectLabel: String(host.project_label ?? ""),
     latest_archive: t.archives.at(-1) ?? null,
-    activeRunCount: Array.isArray(host.runs)
-      ? host.runs.filter(
-          (r) => r?.status === "queued" || r?.status === "running",
-        ).length
-      : 0,
+    activeRunCount: rawRuns.filter(
+      (r) => r?.status === "queued" || r?.status === "running",
+    ).length,
     panelist_bindings,
     has_final_report,
     latest_report_title,
+    council_thread_id,
+    sub_threads,
   };
 }
