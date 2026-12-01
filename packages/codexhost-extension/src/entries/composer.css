@@ -28,4 +28,7 @@ button[data-althing-command]:hover {
   inset: 0;
   z-index: 1000;
   isolation: isolate;
+  overflow: hidden;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
 }

@@ -1,4 +1,11 @@
 import { resolveLocale, translate, type Locale } from "../../shared/i18n.ts";
+import {
+  createSlugger,
+  escapeHtml as escape,
+  preprocessMarkdown,
+  renderMermaidFigure,
+  renderSafeInlineHtml,
+} from "../../shared/markdown.ts";
 import { createHash } from "node:crypto";
 import { Marked } from "marked";
 import {
@@ -11,37 +18,38 @@ import { reportDocument } from "../../shared/report-document.ts";
 import assets from "./publication.json" with { type: "json" };
 import type { Report, Topic, SubAgenda } from "./models.ts";
 
-const escape = (s: string) =>
-  s.replace(
-    /[&<>"']/g,
-    (c) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-        c
-      ]!,
-  );
-const markdown = new Marked({
-  async: false,
-  gfm: true,
-  renderer: {
-    html: ({ text }) => {
-      const tag = text.trim();
-      const empty = /^<(br|hr|wbr)\s*\/?>$/i.exec(tag);
-      if (empty) return text.replace(tag, "<" + empty[1].toLowerCase() + ">");
-      const inline = /^<(\/?)(sub|sup|b|i|strong|em|del|s|u|mark)\s*>$/i.exec(
-        tag,
-      );
-      if (inline)
-        return text.replace(
-          tag,
-          "<" + inline[1] + inline[2].toLowerCase() + ">",
-        );
-      return escape(text);
+export const REPORT_RENDERER_VERSION = "2";
+
+function createMarkdownParser(
+  mermaidSlots: string[],
+  sourceLabel: string,
+) {
+  return new Marked({
+    async: false,
+    gfm: true,
+    renderer: {
+      html: ({ text }) => renderSafeInlineHtml(text),
+      image: ({ text }) => escape(text),
+      code: ({ text, lang }) => {
+        const cleanLang = (lang || "").trim().split(/\s+/)[0].toLowerCase();
+        if (cleanLang === "mermaid") {
+          const fig = renderMermaidFigure(text, sourceLabel);
+          if (fig) {
+            const idx = mermaidSlots.length;
+            mermaidSlots.push(fig);
+            return `<div data-mermaid-slot="${idx}"></div>\n`;
+          }
+        }
+        const safeLang = cleanLang.replace(/[^a-z0-9_+#.-]/gi, "");
+        const cls = safeLang ? ` class="language-${escape(safeLang)}"` : "";
+        const langAttr = safeLang ? ` data-lang="${escape(safeLang)}"` : "";
+        return `<pre${langAttr}><code${cls}>${escape(text)}</code></pre>\n`;
+      },
     },
-    image: ({ text }) => escape(text),
-  },
-});
+  });
+}
 const allowed = new Set(
-  "a p hr br wbr sup sub u mark strong b em i del s blockquote pre code ul ol li h1 h2 h3 h4 h5 h6 table thead tbody tr th td".split(
+  "a p hr br wbr sup sub u mark kbd strong b em i del s blockquote pre code ul ol li h1 h2 h3 h4 h5 h6 table thead tbody tfoot tr th td span".split(
     " ",
   ),
 );
@@ -49,7 +57,8 @@ const printBridge =
   "window.addEventListener('message',e=>{if(e.source===parent&&e.data==='althing.print')window.print()});";
 const controls =
   printBridge +
-  "document.querySelector('[data-mode]').onclick=()=>document.documentElement.toggleAttribute('data-dark');document.querySelector('[data-print]').onclick=()=>window.print();";
+  "document.querySelector('[data-mode]').onclick=()=>document.documentElement.toggleAttribute('data-dark');document.querySelector('[data-print]').onclick=()=>window.print();" +
+  "document.addEventListener('click',e=>{const a=e.target&&e.target.closest&&e.target.closest('a[href]');if(!a)return;const h=(a.getAttribute('href')||'').trim();if(h.startsWith('#')){const id=decodeURIComponent(h.slice(1));const t=id&&(document.getElementById(id)||document.getElementById(id.toLowerCase()));if(t){e.preventDefault();(t.closest('h1,h2,h3,h4,h5,h6')||t).scrollIntoView({block:'start'})}}else if(/^(?:https?:\\/\\/|mailto:)/i.test(h)&&parent&&parent!==window){e.preventDefault();parent.postMessage({type:'althing.openLink',href:h},'*')}});";
 const tabs =
   "for(const group of document.querySelectorAll('[data-group]')){const buttons=[...group.querySelectorAll('button')];function select(b){for(const item of buttons){const on=b===item;item.setAttribute('aria-pressed',String(on));document.getElementById(item.getAttribute('aria-controls')).hidden=!on}}for(const b of buttons)b.onclick=()=>select(b);if(buttons.length)select(buttons[0])}";
 const policy = (script: string) =>
@@ -72,7 +81,9 @@ function page(title: string, body: string, locale: Locale, script = controls) {
   return (
     '<!doctype html><html lang="' +
     locale +
-    '"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
+    '"><head><meta charset="utf-8"><meta name="althing-renderer" content="' +
+    REPORT_RENDERER_VERSION +
+    '"><meta http-equiv="Content-Security-Policy" content="' +
     policy(script) +
     '"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' +
     escape(title) +
@@ -95,12 +106,28 @@ function page(title: string, body: string, locale: Locale, script = controls) {
     "</script></body></html>"
   );
 }
-function md(source: string, headings?: string[]) {
+function md(source: string, headings?: string[], locale: Locale = "en") {
+  const mermaidSlots: string[] = [];
+  const sourceLabel = translate(locale, "Mermaid source", "Mermaid 源码");
+  const parser = createMarkdownParser(mermaidSlots, sourceLabel);
+  const slugger = createSlugger();
+  const usedIds = new Set<string>();
+
   function clean(node: P.ChildNode): string {
     if (node.nodeName === "#text") return escape((node as P.TextNode).value);
     if (!("tagName" in node)) return "";
-    const tag = node.tagName,
-      inner = node.childNodes.map(clean).join("");
+    const tag = node.tagName;
+    if (tag === "div") {
+      const slotAttr = node.attrs.find((a) => a.name === "data-mermaid-slot");
+      if (slotAttr) {
+        const idx = Number(slotAttr.value);
+        if (Number.isInteger(idx) && idx >= 0 && idx < mermaidSlots.length) {
+          return mermaidSlots[idx];
+        }
+      }
+      return node.childNodes.map(clean).join("");
+    }
+    const inner = node.childNodes.map(clean).join("");
     if (!allowed.has(tag)) return inner;
     if (tag === "table")
       return (
@@ -109,25 +136,79 @@ function md(source: string, headings?: string[]) {
         "</table></div>"
       );
     let attrs = "";
-    if (tag === "a") {
-      const href = node.attrs.find((a) => a.name === "href")?.value ?? "";
-      try {
-        if (
-          ["https:", "http:", "mailto:"].includes(
-            new URL(href, "https://localhost/").protocol,
-          )
-        )
-          attrs = ' href="' + escape(href) + '" rel="noopener noreferrer"';
-      } catch {
-        /* malformed link */
+    if (tag === "span") {
+      const cls = node.attrs.find((a) => a.name === "class")?.value ?? "";
+      const idVal = node.attrs.find((a) => a.name === "id")?.value ?? "";
+      if (
+        cls === "heading-anchor" &&
+        /^[A-Za-z0-9_.:-]+$/.test(idVal) &&
+        !usedIds.has(idVal)
+      ) {
+        usedIds.add(idVal);
+        return (
+          '<span id="' +
+          escape(idVal) +
+          '" class="heading-anchor" aria-hidden="true"></span>'
+        );
+      }
+      return inner;
+    }
+    if (tag === "pre") {
+      const lang = node.attrs.find((a) => a.name === "data-lang")?.value ?? "";
+      if (lang && /^[a-z0-9_+#.-]+$/i.test(lang)) {
+        attrs = ' data-lang="' + escape(lang) + '"';
       }
     }
-    if (headings && ["h1", "h2", "h3"].includes(tag)) {
-      const anchor = "section-" + (headings.length + 1);
-      headings.push(
-        '<a href="#' + anchor + '">' + inner.replace(/<[^>]*>/g, "") + "</a>",
-      );
-      attrs = ' id="' + anchor + '"';
+    if (tag === "code") {
+      const cls = node.attrs.find((a) => a.name === "class")?.value ?? "";
+      if (/^language-[a-z0-9_+#.-]+$/i.test(cls)) {
+        attrs = ' class="' + escape(cls) + '"';
+      }
+    }
+    if (tag === "a") {
+      const href = (node.attrs.find((a) => a.name === "href")?.value ?? "").trim();
+      if (href.startsWith("#")) {
+        const target = href.slice(1);
+        if (target && !/[\s"'<>]/.test(target)) {
+          attrs = ' href="#' + escape(target) + '"';
+        }
+      } else {
+        try {
+          if (
+            ["https:", "http:", "mailto:"].includes(
+              new URL(href, "https://localhost/").protocol,
+            )
+          )
+            attrs =
+              ' href="' +
+              escape(href) +
+              '" target="_blank" rel="noopener noreferrer"';
+        } catch {
+          /* malformed link */
+        }
+      }
+    }
+    if (/^h[1-6]$/.test(tag)) {
+      const plain = inner.replace(/<[^>]*>/g, "");
+      const slug = slugger(plain);
+      if (headings && ["h1", "h2", "h3"].includes(tag)) {
+        const anchor = "section-" + (headings.length + 1);
+        usedIds.add(anchor);
+        headings.push('<a href="#' + anchor + '">' + plain + "</a>");
+        attrs = ' id="' + anchor + '"';
+        const alias =
+          slug && slug !== anchor && !usedIds.has(slug)
+            ? (usedIds.add(slug),
+              '<span id="' +
+                escape(slug) +
+                '" class="heading-anchor" aria-hidden="true"></span>')
+            : "";
+        return "<" + tag + attrs + ">" + alias + inner + "</" + tag + ">";
+      }
+      if (slug && !usedIds.has(slug)) {
+        usedIds.add(slug);
+        attrs = ' id="' + escape(slug) + '"';
+      }
     }
     return (
       "<" +
@@ -137,14 +218,15 @@ function md(source: string, headings?: string[]) {
       (["br", "hr", "wbr"].includes(tag) ? "" : inner + "</" + tag + ">")
     );
   }
-  return parseFragment(markdown.parse(source, { async: false }))
+  const processed = preprocessMarkdown(source);
+  return parseFragment(parser.parse(processed, { async: false }))
     .childNodes.map(clean)
     .join("");
 }
 export function markdownReport(r: Report, topicTitle: string, language = "en") {
   const locale = resolveLocale(language);
   const links: string[] = [];
-  const body = md(r.markdown_content ?? "", links);
+  const body = md(r.markdown_content ?? "", links, locale);
   const toc = links.length
     ? '<details class="toc"><summary>' +
       translate(locale, "Contents", "目录") +
@@ -560,9 +642,11 @@ export function publicationHtml(report: Report, language: string) {
     result = result.slice(0, e.start) + e.text + result.slice(e.end);
   return result;
 }
-const bullets = (items: string[]) =>
+const bullets = (items: string[], locale: Locale = "en") =>
   items.length
-    ? "<ul>" + items.map((s) => "<li>" + md(s) + "</li>").join("") + "</ul>"
+    ? "<ul>" +
+      items.map((s) => "<li>" + md(s, undefined, locale) + "</li>").join("") +
+      "</ul>"
     : "";
 const tabbar = (items: string[], prefix: string) =>
   '<nav class="tabs" data-group>' +
@@ -574,7 +658,7 @@ const tabbar = (items: string[], prefix: string) =>
     .join("") +
   "</nav>";
 function subView(s: SubAgenda, locale: Locale) {
-  let body = md(s.prompt_framing);
+  let body = md(s.prompt_framing, undefined, locale);
   for (const n of [
     ...new Set(
       [...s.dispatches, ...s.contributions].map((x) => x.round_number),
@@ -586,11 +670,11 @@ function subView(s: SubAgenda, locale: Locale) {
         "<article><b>" +
         escape(d.moderator_name + " · " + d.title) +
         "</b>" +
-        md(d.prompt_summary) +
+        md(d.prompt_summary, undefined, locale) +
         "<details><summary>" +
         translate(locale, "Show moderator prompt", "展开主持人任务") +
         "</summary>" +
-        md(d.prompt_full) +
+        md(d.prompt_full, undefined, locale) +
         "</details></article>";
     for (const c of s.contributions.filter((c) => c.round_number === n))
       body +=
@@ -598,12 +682,12 @@ function subView(s: SubAgenda, locale: Locale) {
         escape(c.panelist_name || c.panelist_id) +
         "</b> · " +
         escape(c.model) +
-        md(c.summary) +
-        bullets(c.key_points) +
+        md(c.summary, undefined, locale) +
+        bullets(c.key_points, locale) +
         "<details><summary>" +
         translate(locale, "Show full response", "展开完整原文") +
         "</summary>" +
-        md(c.full_content) +
+        md(c.full_content, undefined, locale) +
         "</details></article>";
   }
   return (
@@ -612,7 +696,7 @@ function subView(s: SubAgenda, locale: Locale) {
       ? "<h3>" +
         translate(locale, "Sub-agenda synthesis", "子议程综述") +
         "</h3>" +
-        md(s.synthesis_summary)
+        md(s.synthesis_summary, undefined, locale)
       : "")
   );
 }
@@ -649,9 +733,9 @@ export function offlineView(
     );
   body +=
     '<section id="agenda-0" class="body">' +
-    md(t.description) +
-    md(t.executive_summary) +
-    bullets(t.key_takeaways) +
+    md(t.description, undefined, locale) +
+    md(t.executive_summary, undefined, locale) +
+    bullets(t.key_takeaways, locale) +
     t.reports.map(link).join("") +
     "</section>";
   t.agendas.forEach((a, i) => {
@@ -662,10 +746,10 @@ export function offlineView(
       '" class="body"><h2>' +
       escape(a.title) +
       "</h2>" +
-      md(a.objective) +
-      md(a.conclusion_summary) +
-      bullets(a.conclusion_key_points) +
-      bullets(a.open_disagreements) +
+      md(a.objective, undefined, locale) +
+      md(a.conclusion_summary, undefined, locale) +
+      bullets(a.conclusion_key_points, locale) +
+      bullets(a.open_disagreements, locale) +
       t.reports
         .filter((r) => r.agenda_id === a.id)
         .map(link)

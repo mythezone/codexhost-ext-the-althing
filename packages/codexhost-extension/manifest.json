@@ -1,7 +1,7 @@
 {
   "manifestVersion": 2,
   "id": "the-althing",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "name": {
     "en": "The Althing",
     "zh-CN": "议事厅"
@@ -11,8 +11,8 @@
     "zh-CN": "在 CodexHost 项目中召集专家议会并发布研究结论。"
   },
   "details": {
-    "en": "### Inside the council\n\n- Type your full topic first and append `/althing` (or start with `/althing <topic>`) in Desktop or Web chat to enter **Althing Mode** directly with your brief carried in.\n- Launch immediately with **One-Click Convene** using smart-allocated CodexHost experts, models, thinking levels, and topic-tailored roles — or click **Configure members** right on the same screen to customize every seat, moderator, protocol, and agenda.\n- Fits natively in the narrow Desktop icon rail (icon + compact badge only), replaces the council main thread's icon with The Althing emblem, folds child expert threads under their parent council by default, and groups multiple councils per project into one collapsible Althing entry.\n- Publish agenda conclusions and final reports, download standalone HTML/Markdown, sync with mobile clients via v1.4+ RPCs, or transfer councils as portable ZIP archives.",
-    "zh-CN": "### 在议事厅中\n\n- 在桌面或网页聊天框先输入完整议题再加 `/althing`（或直接输入 `/althing <议题>`），即可携带全文进入 **议事厅模式**。\n- 在议事厅模式中自动展示智能分配的 CodexHost 专家阵容、模型、推理强度与研究角色：可直接 **一键开启会议**，也可点击 **独立配置成员** 在同一界面精细调整每个席位、主持人、议事协议与议程。\n- 完美贴合桌面端窄图标栏（仅显示图标与角标），自动将议事厅主对话图标替换为议事厅徽标，将子专家作为子会话默认折叠收入对应议事下方，并将同一项目下的多个议事折叠归入单个项目议事厅项。\n- 发布议程结论和总报告，下载独立 HTML/Markdown，支持移动端同步 API，或通过 ZIP 跨主机迁移完整议题。"
+    "en": "### Inside the council\n\n- Type your full topic first and append `/althing` (or start with `/althing <topic>`) in Desktop or Web chat to enter **Althing Mode** directly with your brief carried in.\n- Launch immediately with **One-Click Convene** using smart-allocated CodexHost experts, models, thinking levels, and topic-tailored roles — or click **Configure members** right on the same screen to customize every seat, moderator, protocol, and agenda.\n- Fits natively in the narrow Desktop icon rail (icon + compact badge only), replaces the council main thread's icon with The Althing emblem, folds child expert threads under their parent council by default, and groups multiple councils per project into one collapsible Althing entry.\n- Rich, CSP-safe Markdown & report rendering: fixes CJK bold flanking (`**“...”**`, `**「...」**`, `**...（UID）**`), renders Mermaid flowcharts/state/sequence diagrams to theme-aware SVG with source drawers, preserves `<br>` in tables and monospace ASCII diagrams, and resolves internal `#anchor` links cleanly.\n- Smooth mouse-wheel scrolling and single-scrollport ergonomics across CodexHost Page, Desktop settings page, Desktop overlay, Web panel, and Report Reader modals.",
+    "zh-CN": "### 在议事厅中\n\n- 在桌面或网页聊天框先输入完整议题再加 `/althing`（或直接输入 `/althing <议题>`），即可携带全文进入 **议事厅模式**。\n- 在议事厅模式中自动展示智能分配的 CodexHost 专家阵容、模型、推理强度与研究角色：可直接 **一键开启会议**，也可点击 **独立配置成员** 在同一界面精细调整每个席位、主持人、议事协议与议程。\n- 完美贴合桌面端窄图标栏（仅显示图标与角标），自动将议事厅主对话图标替换为议事厅徽标，将子专家作为子会话默认折叠收入对应议事下方，并将同一项目下的多个议事折叠归入单个项目议事厅项。\n- 完整支持议事厅输出格式渲染：修复中英文标点加粗（`**“...”**`、`**「...」**`、`**...（UID）**`）、内置 CSP 安全的 Mermaid SVG 渲染（流程图/状态图/时序图，附源码折叠查看）、表格 `<br>` 与等宽 ASCII 架构图排版，以及报告与正文内 `#锚点` 跳转。\n- 修复 CodexHost 插件页、桌面端叠加层、Web 主面板与报告阅读弹窗中的鼠标滚轮滚动与交互细节。"
   },
   "author": "mythezone",
   "categories": ["workflow", "tools"],

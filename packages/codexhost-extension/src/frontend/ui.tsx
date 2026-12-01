@@ -9,15 +9,48 @@ import {
 } from "react";
 import { CouncilIcon } from "./CouncilIcon";
 import { Lru } from "./lru";
-import { marked } from "marked";
+import { marked, Renderer } from "marked";
 import DOMPurify from "dompurify";
 import { Check, ChevronDown, Circle, Package, X } from "lucide-react";
+import {
+  createSlugger,
+  escapeHtml,
+  preprocessMarkdown,
+  renderMermaidFigure,
+  renderSafeInlineHtml,
+} from "../shared/markdown";
 
 const markdownHtml = new Lru<string, string>(400, 2 * 1024 * 1024);
-function renderMarkdown(text: string) {
-  const cached = markdownHtml.get(text);
+function renderMarkdown(text: string, sourceLabel: string) {
+  const cacheKey = sourceLabel + "\0" + text;
+  const cached = markdownHtml.get(cacheKey);
   if (cached !== undefined) return cached;
-  const html = marked.parse(text, { async: false, gfm: true }) as string;
+
+  const mermaidSlots: string[] = [];
+  const renderer = new Renderer();
+  renderer.html = ({ text: raw }) => renderSafeInlineHtml(raw);
+  renderer.code = ({ text: code, lang }) => {
+    const cleanLang = (lang || "").trim().split(/\s+/)[0].toLowerCase();
+    if (cleanLang === "mermaid") {
+      const fig = renderMermaidFigure(code, sourceLabel);
+      if (fig) {
+        const idx = mermaidSlots.length;
+        mermaidSlots.push(fig);
+        return `<p class="althing-mermaid-slot">${idx}</p>\n`;
+      }
+    }
+    const safeLang = cleanLang.replace(/[^a-z0-9_+#.-]/gi, "");
+    const cls = safeLang ? ` class="language-${escapeHtml(safeLang)}"` : "";
+    const langAttr = safeLang ? ` data-lang="${escapeHtml(safeLang)}"` : "";
+    return `<pre${langAttr}><code${cls}>${escapeHtml(code)}</code></pre>\n`;
+  };
+
+  const processed = preprocessMarkdown(text);
+  const html = marked.parse(processed, {
+    async: false,
+    gfm: true,
+    renderer,
+  }) as string;
   const clean = DOMPurify.sanitize(html, {
     ALLOWED_TAGS: [
       "p",
@@ -29,6 +62,7 @@ function renderMarkdown(text: string) {
       "s",
       "u",
       "mark",
+      "kbd",
       "strong",
       "em",
       "del",
@@ -42,6 +76,7 @@ function renderMarkdown(text: string) {
       "table",
       "thead",
       "tbody",
+      "tfoot",
       "tr",
       "th",
       "td",
@@ -55,11 +90,54 @@ function renderMarkdown(text: string) {
       "summary",
       "sup",
       "sub",
+      "span",
+      "div",
     ],
-    ALLOWED_ATTR: ["href", "title", "start", "align"],
+    ALLOWED_ATTR: ["href", "title", "start", "align", "id", "class", "data-lang"],
     ALLOW_DATA_ATTR: false,
     RETURN_DOM: true,
   });
+
+  // Restrict class/id strictly to safe heading anchors, code languages, and trusted Mermaid slots
+  const slugger = createSlugger();
+  for (const h of clean.querySelectorAll("h1,h2,h3,h4,h5,h6")) {
+    const slug = slugger(h.textContent || "");
+    if (slug && !h.getAttribute("data-slug")) h.setAttribute("data-slug", slug);
+  }
+  for (const el of clean.querySelectorAll("span")) {
+    const idVal = el.getAttribute("id") || "";
+    const cls = el.getAttribute("class") || "";
+    if (cls === "heading-anchor" && /^[A-Za-z0-9_.:-]+$/.test(idVal)) {
+      el.setAttribute("data-slug", idVal);
+      el.removeAttribute("id");
+      el.setAttribute("aria-hidden", "true");
+    } else {
+      el.removeAttribute("id");
+      el.removeAttribute("class");
+    }
+  }
+  for (const el of clean.querySelectorAll("code")) {
+    const cls = el.getAttribute("class") || "";
+    if (!/^language-[a-z0-9_+#.-]+$/i.test(cls)) el.removeAttribute("class");
+  }
+  for (const el of clean.querySelectorAll("pre")) {
+    const lang = el.getAttribute("data-lang") || "";
+    if (!/^[a-z0-9_+#.-]+$/i.test(lang)) el.removeAttribute("data-lang");
+  }
+  for (const el of clean.querySelectorAll("[id]")) el.removeAttribute("id");
+  for (const el of clean.querySelectorAll("p.althing-mermaid-slot")) {
+    const idx = Number((el.textContent || "").trim());
+    if (Number.isInteger(idx) && idx >= 0 && idx < mermaidSlots.length) {
+      const tpl = clean.ownerDocument.createElement("template");
+      tpl.innerHTML = mermaidSlots[idx];
+      el.replaceWith(tpl.content);
+    } else {
+      el.removeAttribute("class");
+    }
+  }
+  for (const el of clean.querySelectorAll("div")) {
+    el.removeAttribute("class");
+  }
   for (const table of clean.querySelectorAll("table")) {
     const region = clean.ownerDocument.createElement("div");
     region.className = "table-scroll";
@@ -70,24 +148,53 @@ function renderMarkdown(text: string) {
   }
   const result = clean.innerHTML;
   if (text.length <= 128 * 1024)
-    markdownHtml.set(text, result, text.length + result.length);
+    markdownHtml.set(cacheKey, result, cacheKey.length + result.length);
   return result;
 }
 export const Markdown = memo(function Markdown({ text }: { text?: string }) {
+  const l = useL();
   if (!text) return null;
+  const sourceLabel = l("Mermaid source", "Mermaid 源码");
   return (
     <div
       className="prose"
       onClick={(e) => {
         const a = (e.target as Element).closest("a");
-        if (a) {
+        if (!a) return;
+        const href = (a.getAttribute("href") || "").trim();
+        if (!href) return;
+        if (href.startsWith("#")) {
           e.preventDefault();
-          if (/^https?:\/\//i.test(a.getAttribute("href") || ""))
-            window.open(a.href, "_blank", "noopener,noreferrer");
+          const rawTarget = decodeURIComponent(href.slice(1));
+          if (!rawTarget) return;
+          const prose = e.currentTarget;
+          const root = prose.getRootNode() as Document | ShadowRoot;
+          const candidates = [
+            ...prose.querySelectorAll<HTMLElement>("[data-slug]"),
+            ...(root && "querySelectorAll" in root
+              ? root.querySelectorAll<HTMLElement>("[data-slug],[id]")
+              : []),
+          ];
+          const lower = rawTarget.toLowerCase();
+          const target = candidates.find((el) => {
+            const slug = el.getAttribute("data-slug");
+            const idVal = el.getAttribute("id");
+            return (
+              slug === rawTarget ||
+              slug?.toLowerCase() === lower ||
+              idVal === rawTarget ||
+              idVal?.toLowerCase() === lower
+            );
+          });
+          target?.scrollIntoView({ behavior: "smooth", block: "start" });
+          return;
         }
+        e.preventDefault();
+        if (/^(?:https?:\/\/|mailto:)/i.test(href))
+          window.open(a.href, "_blank", "noopener,noreferrer");
       }}
       dangerouslySetInnerHTML={{
-        __html: renderMarkdown(text),
+        __html: renderMarkdown(text, sourceLabel),
       }}
     />
   );

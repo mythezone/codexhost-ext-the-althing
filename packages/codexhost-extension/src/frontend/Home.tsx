@@ -184,7 +184,20 @@ export function Home({
             <div className="card-copy">
               <div className="card-heading">
                 <Status value={t.status} />
-                <h2>{t.title}</h2>
+                <h2>
+                  <button
+                    type="button"
+                    className="card-title-btn"
+                    onPointerEnter={() => warm(t.id)}
+                    onPointerLeave={stopPrefetch}
+                    onClick={() => {
+                      stopPrefetch();
+                      navigate({ topicId: t.id });
+                    }}
+                  >
+                    {t.title}
+                  </button>
+                </h2>
               </div>
               <p className="subtitle">{t.subtitle || t.description}</p>
               <div className="tools">

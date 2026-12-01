@@ -29,10 +29,36 @@ export function TopicPage({
   const l = useL(),
     { rpc, runs, surface, busy, perform } = useWorkspace(),
     root = useRef<HTMLElement>(null),
+    actionMenu = useRef<HTMLDetailsElement>(null),
     [tab, setTab] = useState(initial.tab || "overview"),
     [subId, setSub] = useState(initial.sub || ""),
     [dialog, show] = useState(""),
     [report, setReport] = useState(initial.reportId || "");
+  const closeActionMenu = () => {
+    if (actionMenu.current?.open) actionMenu.current.open = false;
+  };
+  useEffect(() => {
+    const outside = (event: PointerEvent) => {
+      if (
+        actionMenu.current?.open &&
+        event.target instanceof Node &&
+        !event.composedPath().includes(actionMenu.current)
+      )
+        actionMenu.current.open = false;
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && actionMenu.current?.open) {
+        actionMenu.current.open = false;
+        actionMenu.current.querySelector("summary")?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, []);
   const a = t.agendas.find((a) => a.id === tab),
     s = a?.sub_agendas.find((s) => s.id === subId) || a?.sub_agendas[0];
   const extra = plugins.tabs.find((p) => "plugin:" + p.id === tab),
@@ -156,9 +182,9 @@ export function TopicPage({
         onSelect={(id) => pick(id)}
         actions={
           <>
-            <details className="action-menu">
+            <details className="action-menu" ref={actionMenu}>
               <summary>{l("Council actions", "议题操作")}</summary>
-              <div className="panel tools">
+              <div className="panel tools" onClick={closeActionMenu}>
                 {t.status !== "archived" && (
                   <button onClick={() => show("roles")}>
                     {l("Configure roles & agents", "配置专家与角色")}

@@ -927,6 +927,7 @@ test("chromium embedded Codex Desktop (26.1120): sidebar placement below New cha
   // Verify top entry sits below 新聊天 & Bot and strictly above 置顶.
   const topBtn = page.locator('[data-althing-owned="top"]');
   await topBtn.waitFor();
+  await page.locator('#proj-study [data-althing-owned="group"]').waitFor();
   const geometry = await page.evaluate(() => {
     const newRect = document.querySelector("#nav-new")!.getBoundingClientRect();
     const botRect = document.querySelector("#nav-bot")!.getBoundingClientRect();
@@ -1198,6 +1199,8 @@ test("chromium narrow icon rail renders 36px icon+badge only, swaps council main
   });
 
   await page.locator('[data-althing-owned="top"][data-althing-compact="true"]').waitFor();
+  await page.locator('#row-main [data-althing-owned="thread-icon"]').waitFor();
+  await page.locator('#proj-study [data-althing-owned="group"]').waitFor();
   const metrics = await page.evaluate(() => {
     const rail = document.querySelector("nav[data-app-navigation-rail]")!.getBoundingClientRect();
     const top = document.querySelector<HTMLElement>('[data-althing-owned="top"]')!;
@@ -1234,4 +1237,275 @@ test("chromium narrow icon rail renders 36px icon+badge only, swaps council main
   assert.equal(metrics.subRowDisplay, "none");
   assert.equal(metrics.groupCount, 1);
   assert.equal(metrics.groupBadge, "2");
+});
+
+test("mouse wheel scrolling works in HostExtensionPageView, Desktop settings page, Desktop overlay, and ReportReader with real council Markdown formats", async (t) => {
+  const { markdownReport } = await import("../../src/backend/domain/rendering");
+  const c = councilFixture();
+  c.create("dispatch", dispatch, "s");
+  c.create(
+    "contribution",
+    {
+      ...contribution,
+      summary:
+        "按**“用户价值 × 实现成本（投入产出比由高到低）”**排序，并强调**开发者本人相同的 OS 用户身份（UID）**运行，占位符 <name> 保留。",
+      full_content: [
+        "### 状态机与架构",
+        "",
+        "采用**「可读历史（`x` 有效）≠ 可安全续写（`y` 就绪）」**原则。",
+        "",
+        "```mermaid",
+        "stateDiagram-v2",
+        "  [*] --> Unpaired",
+        "  Unpaired --> Online_Ready: 配对完成",
+        "  Online_Ready -->Quarantined_Revoked: 吊销",
+        "  Quarantined_Revoked --> [*]",
+        "```",
+        "",
+        "```text",
+        "remu/",
+        "├── go.mod",
+        "└── proto/",
+        "```",
+        "",
+        ...Array.from({ length: 18 }, (_, i) => `段落 ${i + 1}：` + "详细论证内容 ".repeat(14)),
+      ].join("\n"),
+    },
+    "s",
+  );
+  const reportMd = [
+    "# 综合架构报告",
+    "",
+    "跳转至 [A2 商业化结论](#a2-agenda-monetization)。",
+    "",
+    "| 阶段 | 内容 |",
+    "| --- | --- |",
+    "| **议程 A**<br>零算力内核 | `c5aa284984d343f48699e613cc7e42f7` |",
+    "",
+    "```mermaid",
+    "flowchart LR",
+    '  subgraph Apple["Apple 受信端"]',
+    '    SE["Secure Enclave\\nP-256"]',
+    "  end",
+    '  subgraph Hub["云端 Hub"]',
+    '    WS["双 WSS\\n443"]',
+    "  end",
+    '  Apple <-- "443 WSS + HTTPS\\nE2EE" --> Hub',
+    "```",
+    "",
+    ...Array.from({ length: 28 }, (_, i) => `## 章节 ${i + 1}\n\n` + "长报告正文段落。".repeat(18)),
+    "",
+    "### A2-agenda-monetization",
+    "",
+    "商业化收敛结论。",
+  ].join("\n");
+  const rpt = c.create(
+    "report",
+    { title: "终局裁决报告", markdown_content: reportMd },
+    "study",
+  );
+  c.patch("topic", "study", {
+    status: "completed",
+    final_report_id: rpt.id,
+    executive_summary: "按**“零算力盲路由”**确立基线。",
+    key_takeaways: Array.from({ length: 12 }, (_, i) => `关键结论 ${i + 1}：详细架构决策说明。`),
+  });
+  const tree = hydrate(c.tree, true);
+  const cards = [
+    {
+      id: tree.id,
+      title: tree.title,
+      subtitle: tree.subtitle,
+      status: tree.status,
+      protocol_id: tree.protocol_id,
+      domain_tags: tree.domain_tags,
+      updated_at: tree.updated_at,
+      created_at: tree.created_at,
+      progress_pct: 100,
+      agenda_count: tree.agendas.length,
+      completed_agendas: tree.agendas.length,
+      contribution_count: 1,
+      report_count: 1,
+      final_report_id: rpt.id,
+      panelist_count: tree.panelists.length,
+      panelist_names: tree.panelists.map((p) => p.name),
+      current_activity: "",
+      projectCwd: "/study",
+      projectLabel: "study",
+      activeRunCount: 0,
+    },
+  ];
+  const fullReport = {
+    ...rpt,
+    html_content: markdownReport(rpt, tree.title, "zh-CN"),
+  };
+
+  const pageJs = await readFile("dist/page/index.mjs", "utf8");
+  const pageCss = await readFile("dist/page/style.css", "utf8");
+  const desktopJs = await readFile("dist/desktop/index.js", "utf8");
+  const desktopCss = await readFile("dist/desktop/style.css", "utf8");
+
+  const invoke = (method: string, params: Record<string, any>) => {
+    const m = method.replace(/^althing\//, "");
+    if (m === "topics/list") return cards;
+    if (m === "topics/get") return tree;
+    if (m === "topics/body") {
+      const sub = tree.agendas[0].sub_agendas[0];
+      const found =
+        sub.contributions.find((x) => x.id === params.resourceId)?.full_content ??
+        sub.dispatches.find((x) => x.id === params.resourceId)?.prompt_full ??
+        "";
+      return { text: found };
+    }
+    if (m === "reports/get") return fullReport;
+    if (m === "codexhost/projects") return { projects: [{ cwd: "/study", name: "study" }] };
+    if (m === "codexhost/threads") return { threads: [] };
+    if (m === "codexhost/agents") return { agents: [], defaultAgent: null };
+    if (m === "events/since") return { events: [], latest: 0 };
+    return [];
+  };
+
+  for (const browserType of [chromium, webkit]) {
+    const browser = await browserType.launch();
+    t.after(() => browser.close());
+
+    // 1. HostExtensionPageView (`page` surface): mouse wheel must scroll outer `.stage`
+    const p1 = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+    await p1.route("http://page-scroll.test/**", async (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === "/page.mjs")
+        return route.fulfill({ contentType: "application/javascript", body: pageJs });
+      if (pathname === "/page.css")
+        return route.fulfill({ contentType: "text/css", body: pageCss });
+      return route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><html><head><style>
+          html,body{margin:0;height:100%;overflow:hidden;display:flex;flex-direction:column}
+          .stage{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;padding:16px;overflow:auto}
+          .mountRoot{flex:1 0 0;min-width:0;min-height:min-content}
+        </style><link rel="stylesheet" href="/page.css"></head>
+        <body><div class="stage"><div class="mountRoot" id="mount"></div></div>
+        <script type="module">
+          import { mount } from "/page.mjs";
+          const ctrl = new AbortController();
+          mount(document.getElementById("mount"), {
+            id: "the-althing", locale: "zh-CN", colorScheme: "light", signal: ctrl.signal,
+            onLocaleChange: () => () => {}, onColorSchemeChange: () => () => {},
+            assets: { url: async () => "" },
+            storage: { get: async () => ({}), set: async (v) => v, onChange: () => () => {} },
+            backend: { invoke: (m, p) => window.__rpc(m, p) },
+          });
+        </script></body></html>`,
+      });
+    });
+    await p1.exposeFunction("__rpc", invoke);
+    await p1.goto("http://page-scroll.test/");
+    await p1.locator(".card-title-btn").first().click();
+    await p1.locator(".council-head h1").waitFor();
+    await p1.locator(".conclusion-matrix button.text-button").first().click();
+    await p1.locator(".fold > button").last().click();
+    await p1.locator("figure.mermaid-diagram svg").first().waitFor();
+    await p1.mouse.move(640, 380);
+    await p1.mouse.wheel(0, 500);
+    await p1.waitForTimeout(200);
+    const stageScroll = await p1.evaluate(() => ({
+      stageScrollTop: Math.round(document.querySelector(".stage")!.scrollTop),
+      dataScroll: document
+        .getElementById("mount")!
+        .firstElementChild!.shadowRoot!.querySelector(".althing-ext-root")!
+        .getAttribute("data-scroll"),
+    }));
+    assert.equal(stageScroll.dataScroll, "host");
+    assert.ok(stageScroll.stageScrollTop >= 200, `expected HostExtensionPageView wheel scroll, got ${stageScroll.stageScrollTop}`);
+
+    // 2. Desktop Overlay: single scrollport, action-menu outside click, ReportReader zero double-scrollbar + anchor jump + Mermaid + CJK bold + monospace pre
+    const p2 = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+    await p2.setContent(`<!doctype html><html><head><style>
+      html,body{margin:0;height:100%;overflow:hidden}
+      .shell{display:flex;height:100vh;width:100vw;overflow:hidden}
+      nav[data-app-navigation-rail]{width:52px;height:100%}
+      aside{width:220px;height:100%}
+    </style><style>${desktopCss}</style></head>
+    <body><div class="shell"><nav data-app-navigation-rail><button data-sidebar-destination="new-chat">New</button></nav><aside><div data-sidebar-scroll="true"></div></aside></div></body></html>`);
+    await p2.exposeFunction("__rpc", invoke);
+    await p2.addScriptTag({
+      content: `
+        var __def;
+        (function (define) { ${desktopJs}\n })(function (d) { __def = d; });
+        var __ctrl = new AbortController();
+        __def.activate({
+          signal: __ctrl.signal, locale: "zh-CN", colorScheme: "light",
+          backend: { invoke: function (m, p) { return window.__rpc(m, p); } },
+          assets: { url: async function () { return ""; } },
+          storage: { get: async function () { return {}; }, onChange: function () { return function () {}; } },
+          dom: { mount: function (el, parent, pos) { parent[pos || "append"](el); } },
+          sidebar: { observeRows: function (cb) { cb([]); return function () {}; } },
+          navigate: { openThread: async function () {} },
+          track: function () {}
+        });
+      `,
+    });
+    await p2.locator('[data-althing-owned="top"]').click();
+    await p2.locator(".card-title-btn").first().click();
+    await p2.locator(".council-head h1").waitFor();
+
+    // Action menu closes on outside click
+    await p2.locator(".action-menu > summary").click();
+    await p2.mouse.click(400, 120);
+    const menuClosed = await p2.evaluate(() => {
+      const sh = document.querySelector("[data-althing-owned=overlay]")!.firstElementChild!.shadowRoot!;
+      return !(sh.querySelector(".action-menu") as HTMLDetailsElement).open;
+    });
+    assert.equal(menuClosed, true);
+
+    // ReportReader: zero double-scrollbar, wheel scrolls iframe, Mermaid SVG rendered, #a2-agenda-monetization jumps
+    await p2.getByRole("button", { name: "打开总报告" }).click();
+    await p2.locator("dialog[open] iframe.report-frame").waitFor();
+    await p2.waitForTimeout(300);
+    const dlgMetrics = await p2.evaluate(() => {
+      const sh = document.querySelector("[data-althing-owned=overlay]")!.firstElementChild!.shadowRoot!;
+      const dlg = sh.querySelector("dialog[open]")!;
+      return { clientH: dlg.clientHeight, scrollH: dlg.scrollHeight, overflowY: getComputedStyle(dlg).overflowY };
+    });
+    assert.equal(dlgMetrics.overflowY, "hidden");
+    assert.equal(dlgMetrics.scrollH, dlgMetrics.clientH);
+
+    const frame = p2.frames().find((f) => f !== p2.mainFrame())!;
+    await frame.locator("figure.mermaid-diagram svg").first().waitFor();
+    const frameBox = (await p2.locator("iframe.report-frame").boundingBox())!;
+    await p2.mouse.move(frameBox.x + frameBox.width / 2, frameBox.y + frameBox.height / 2);
+    await p2.mouse.wheel(0, 450);
+    await p2.waitForTimeout(200);
+    const wheelY = await frame.evaluate(() => window.scrollY);
+    assert.ok(wheelY >= 200, `expected ReportReader iframe wheel scroll, got ${wheelY}`);
+
+    await frame.evaluate(() => window.scrollTo(0, 0));
+    await frame.locator('a[href="#a2-agenda-monetization"]').first().click();
+    await p2.waitForTimeout(200);
+    const anchorY = await frame.evaluate(() => window.scrollY);
+    assert.ok(anchorY > 400, `expected #a2-agenda-monetization click to scroll iframe, got ${anchorY}`);
+
+    // Close report, open Discussion & verify CJK bold + Mermaid stateDiagram + <name> + <pre><code> padding
+    await p2.locator("dialog[open] .dialog-head button.icon").click();
+    await p2.locator(".conclusion-matrix button.text-button").first().click();
+    await p2.locator(".fold > button").last().click();
+    await p2.locator(".prose figure.mermaid-diagram svg").first().waitFor();
+    const proseCheck = await p2.evaluate(() => {
+      const sh = document.querySelector("[data-althing-owned=overlay]")!.firstElementChild!.shadowRoot!;
+      const text = [...sh.querySelectorAll(".prose")].map((el) => el.textContent || "").join("\n");
+      const preCode = sh.querySelector(".prose pre code")!;
+      return {
+        hasRawBold: /\*\*[^*\n]{2,60}\*\*/.test(text),
+        hasPlaceholderName: text.includes("<name>"),
+        preCodePadding: getComputedStyle(preCode).padding,
+        preCodeWrap: getComputedStyle(preCode).overflowWrap,
+        mermaidCount: sh.querySelectorAll(".prose figure.mermaid-diagram svg").length,
+      };
+    });
+    assert.equal(proseCheck.hasRawBold, false);
+    assert.equal(proseCheck.hasPlaceholderName, true);
+    assert.equal(proseCheck.preCodePadding, "0px");
+    assert.equal(proseCheck.preCodeWrap, "normal");
+    assert.equal(proseCheck.mermaidCount, 1);
+  }
 });

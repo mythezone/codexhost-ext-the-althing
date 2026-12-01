@@ -6,6 +6,7 @@ const literalContexts = new Set([
   "pre",
   "script",
   "style",
+  "svg",
   "textarea",
   "title",
   "iframe",

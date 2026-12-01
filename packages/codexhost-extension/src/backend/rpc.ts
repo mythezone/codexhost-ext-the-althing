@@ -1,6 +1,10 @@
 import { resolveLocale } from "../shared/i18n.ts";
 import { splitPrompt, type CouncilProtocolId } from "../shared/command.ts";
-import { publicationHtml } from "./domain/rendering.ts";
+import {
+  markdownReport,
+  publicationHtml,
+  REPORT_RENDERER_VERSION,
+} from "./domain/rendering.ts";
 import { sameAssignment } from "../shared/agents.ts";
 import { recommendPanel } from "./smart-panel.ts";
 import path from "node:path";
@@ -327,7 +331,23 @@ export async function engine(
         return store.remove(tid());
       case "reports/get":
         return store.serial(async () => {
-          const r = await store.report(tid(), id.parse(p.reportId));
+          const topicId = tid();
+          const r = await store.report(topicId, id.parse(p.reportId));
+          const isCurrentRenderer = r.html_content?.includes(
+            `<meta name="althing-renderer" content="${REPORT_RENDERER_VERSION}">`,
+          );
+          if (
+            r.format === "markdown" &&
+            r.markdown_content &&
+            !r.source_html &&
+            !isCurrentRenderer
+          ) {
+            const topic = await store.load(topicId);
+            return {
+              ...r,
+              html_content: markdownReport(r, topic.title, locale),
+            };
+          }
           if (!p.locale) return r;
           return { ...r, html_content: publicationHtml(r, locale) };
         });

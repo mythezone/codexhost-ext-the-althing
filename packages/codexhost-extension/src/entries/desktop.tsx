@@ -234,6 +234,7 @@ function activate(api: Desktop) {
       initial: destination,
       projects: () => known,
       close,
+      scrollContainer: "self",
       openThread: async (id) => {
         close();
         await api.navigate.openThread(id);

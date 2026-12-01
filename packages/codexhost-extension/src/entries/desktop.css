@@ -2,7 +2,7 @@
   position: fixed;
   right: 0;
   bottom: 0;
-  overflow: auto;
+  overflow: hidden;
   overscroll-behavior: contain;
   background: var(--color-background-default, var(--color-token-bg-primary, light-dark(#fff, #202020)));
   z-index: 100;

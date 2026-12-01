@@ -36,6 +36,22 @@ export function ReportReader({
       live = false;
     };
   }, [rpc, topicId, id, locale]);
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (
+        e.source === frame.current?.contentWindow &&
+        e.data &&
+        typeof e.data === "object" &&
+        e.data.type === "althing.openLink" &&
+        typeof e.data.href === "string" &&
+        /^(?:https?:\/\/|mailto:)/i.test(e.data.href)
+      ) {
+        window.open(e.data.href, "_blank", "noopener,noreferrer");
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
   const html = useMemo(
     () =>
       report?.html_content &&

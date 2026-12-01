@@ -24,7 +24,12 @@ export async function activate(
     title: { en: "The Althing", "zh-CN": "议事厅" },
     placement: "main",
     render(root, signal) {
-      const unmount = mountWorkspace(root, api, {}, signal);
+      const unmount = mountWorkspace(
+        root,
+        api,
+        { scrollContainer: "self" },
+        signal,
+      );
       function close() {
         unmount();
         active.delete(close);
@@ -77,6 +82,7 @@ export async function activate(
         const unmount = mountWorkspace(mount.container, api, {
           initial,
           close,
+          scrollContainer: "self",
         });
         closeCommand = close;
         commandContainer = mount.container;

@@ -1,16 +1,23 @@
-.report-frame { display: block; width: 100%; height: 68dvh; border: 0; background: var(--card); }
+dialog[open]:has(.report-tools) {
+  height: min(88dvh, 960px); max-height: 92dvh;
+  display: flex; flex-direction: column; overflow: hidden; overscroll-behavior: contain;
+}
+dialog:has(.report-tools) .dialog-in {
+  display: flex; flex: 1; flex-direction: column; min-height: 0;
+  padding: clamp(14px, 1.8vw, 24px);
+}
+dialog:has(.report-tools) .dialog-head { margin-bottom: 10px; padding-bottom: 10px; }
+.report-tools { margin: 0 0 10px; flex: none; }
+.report-frame { display: block; flex: 1; min-height: 0; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
 @media (max-width: 680px) {
   dialog[open]:has(.report-tools) {
     width: calc(100% - 8px); max-width: none; height: 94dvh; max-height: 94dvh;
-    display: flex; flex-direction: column; overflow: hidden; overscroll-behavior: contain;
     border-radius: 10px;
   }
-  dialog:has(.report-tools) .dialog-in {
-    display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 0;
-  }
+  dialog:has(.report-tools) .dialog-in { padding: 0; }
   dialog:has(.report-tools) .dialog-head { margin: 0; padding: 5px 8px; gap: 6px; }
   dialog:has(.report-tools) .dialog-head h2 { font-size: 1.05rem; min-width: 0; }
   .report-tools { margin: 0; padding: 3px 8px 6px; }
   .report-tools button { min-height: 32px; }
-  .report-frame { flex: 1; min-height: 0; height: auto; }
+  .report-frame { border: 0; border-radius: 0; }
 }

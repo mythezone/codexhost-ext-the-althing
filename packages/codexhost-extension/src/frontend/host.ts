@@ -48,6 +48,7 @@ export type Surface = {
   projects?: () => Project[];
   openThread?: (id: string) => Promise<void>;
   close?: () => void;
+  scrollContainer?: "self" | "host" | "auto";
 };
 // Some Host APIs expose the activation-time locale and deliver later choices through events.
 const reportedLocale = new WeakMap<HostApi, string>();

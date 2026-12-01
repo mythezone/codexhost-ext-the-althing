@@ -394,3 +394,110 @@ test("legacy layout entities upgrade only in ordinary text and keep original pro
     assert.ok(upgraded.includes(bytes), bytes);
   assert.equal(reportDocument(upgraded, false), upgraded);
 });
+
+test("real council Markdown fixes CJK bold, Mermaid diagrams, heading slug anchors, and unknown angle tags", async () => {
+  const { engine } = await import("../src/backend/rpc.ts");
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+
+  const md = [
+    "# 架构终局报告",
+    "",
+    "覆盖 [A1 产品优化](#a1-agenda-product-optimization) 与 [A2 商业化](#a2-agenda-monetization)。",
+    "",
+    "以下按**“用户价值 × 实现成本（投入产出比由高到低）”**排序，强调**「可读历史（`x` 有效）≠ 可安全续写（`y` 就绪）」**与**开发者本人相同的 OS 用户身份（UID）**运行，占位符 <name> 不应消失，代码 `**raw**` 不应转粗。",
+    "",
+    "| 阶段 | 详情 |",
+    "| --- | --- |",
+    "| **议程 A**<br>内核 | `c5aa284984d343f48699e613cc7e42f7` |",
+    "",
+    "### A1-agenda-product-optimization",
+    "",
+    "```mermaid",
+    "flowchart LR",
+    '  subgraph Apple["Apple 受信端"]',
+    '    SE["Secure Enclave\\nP-256"]',
+    "  end",
+    '  subgraph Hub["云端 Hub"]',
+    '    WS["双 WSS\\n443"]',
+    "  end",
+    '  Apple <-- "443 WSS + HTTPS\\n全载荷 E2EE" --> Hub',
+    '  Hub -. "APNs wake_class" .-> Apple',
+    "```",
+    "",
+    "### A2-agenda-monetization",
+    "",
+    "```mermaid",
+    "stateDiagram-v2",
+    "  [*] --> Unpaired",
+    "  Unpaired --> Online_Ready: 配对完成",
+    "  Online_Ready -->Quarantined_Revoked: 收到吊销帧",
+    "  Quarantined_Revoked --> [*]",
+    "```",
+    "",
+    "```text",
+    "remu/",
+    "├── go.mod",
+    "└── proto/",
+    "```",
+  ].join("\n");
+
+  const c = councilFixture();
+  const report = c.create(
+    "report",
+    { title: "终局报告", markdown_content: md },
+    "study",
+  );
+  const html = report.html_content!;
+  // 1. CJK bold rendered cleanly; inline code **raw** preserved
+  assert.ok(html.includes("<strong>“用户价值 × 实现成本（投入产出比由高到低）”</strong>"));
+  assert.ok(html.includes("<strong>「可读历史（<code>x</code> 有效）≠ 可安全续写（<code>y</code> 就绪）」</strong>"));
+  assert.ok(html.includes("<strong>开发者本人相同的 OS 用户身份（UID）</strong>"));
+  assert.ok(html.includes("<code>**raw**</code>"));
+  assert.ok(html.includes("&lt;name&gt;"));
+  // 2. Table <br> rendered as real <br>
+  assert.ok(html.includes("<strong>议程 A</strong><br>内核"));
+  // 3. Both TOC #section-N and GitHub heading slug aliases exist
+  assert.ok(html.includes('id="a1-agenda-product-optimization"'));
+  assert.ok(html.includes('id="a2-agenda-monetization"'));
+  assert.ok(html.includes('href="#a1-agenda-product-optimization"'));
+  assert.doesNotMatch(html, /href="#a1-agenda-product-optimization"[^>]*target="_blank"/);
+  // 4. Both Mermaid diagrams rendered to SVG with collapsible source
+  assert.equal((html.match(/class="mermaid-diagram"/g) || []).length, 2);
+  assert.ok(html.includes('data-mermaid-kind="flowchart"'));
+  assert.ok(html.includes('data-mermaid-kind="state"'));
+  assert.ok(html.includes("<svg "));
+  // 5. Legacy markdown report stored on disk without althing-renderer meta upgrades automatically on reports/get
+  const dir = await mkdtemp(path.join(tmpdir(), "althing-legacy-rpt-"));
+  try {
+    const backend = await engine(dir, {});
+    try {
+      await backend.call("topics/create", { id: "legacy", title: "Legacy", description: "P" });
+      const created = (await backend.call("reports/publish", {
+        topicId: "legacy",
+        data: { title: "Old", markdown_content: md },
+      })) as { id: string };
+      // Simulate a v1.5 saved report file lacking the v2 renderer marker and containing escaped <br>
+      const rptPath = path.join(dir, "topics", "legacy", "reports", `${created.id}.json`);
+      const { readFile: rf, writeFile: wf } = await import("node:fs/promises");
+      const saved = JSON.parse(await rf(rptPath, "utf8"));
+      saved.html_content = "<!doctype html><html lang=\"zh-CN\"><head></head><body>**“旧格式”** &lt;br&gt;</body></html>";
+      await wf(rptPath, JSON.stringify(saved));
+
+      const fetched = (await backend.call("reports/get", {
+        topicId: "legacy",
+        reportId: created.id,
+        locale: "zh-CN",
+      })) as { html_content: string };
+      assert.ok(fetched.html_content.includes('name="althing-renderer" content="2"'));
+      assert.ok(fetched.html_content.includes("<strong>“用户价值"));
+      assert.ok(fetched.html_content.includes('data-mermaid-kind="flowchart"'));
+      assert.ok(fetched.html_content.includes('id="a1-agenda-product-optimization"'));
+    } finally {
+      await backend.dispose();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

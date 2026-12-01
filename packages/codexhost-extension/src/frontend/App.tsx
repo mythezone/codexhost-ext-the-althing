@@ -45,16 +45,36 @@ const art = ["council", "owl", "research", "report", "winged-book"].map(
 
 type Snapshot = { topic: Topic; runs: Run[]; version: number };
 
+function detectScrollMode(
+  container: HTMLElement,
+  requested?: "self" | "host" | "auto",
+): "self" | "host" {
+  if (requested === "self" || requested === "host") return requested;
+  const view = container.ownerDocument.defaultView;
+  if (!view?.getComputedStyle) return "self";
+  let cur: HTMLElement | null = container;
+  while (cur) {
+    const oy = view.getComputedStyle(cur).overflowY;
+    if (oy === "auto" || oy === "scroll") return "host";
+    if (oy === "hidden" || oy === "clip") return "self";
+    if (cur === container.ownerDocument.body) break;
+    cur = cur.parentElement;
+  }
+  return "host";
+}
+
 function App({
   api,
   surface,
   container,
   rpc,
+  scrollMode,
 }: {
   api: HostApi;
   surface: Surface;
   container: HTMLElement;
   rpc: RpcClient;
+  scrollMode: "self" | "host";
 }) {
   const [hostLocale, setLocale] = useState(api.locale || "en"),
     [scheme, setScheme] = useState(api.colorScheme || "light"),
@@ -413,6 +433,7 @@ function App({
             key={dest.topicId ?? ""}
             lang={locale}
             data-theme={theme.id}
+            data-scroll={scrollMode}
             style={
               {
                 ...Object.fromEntries(
@@ -584,14 +605,21 @@ export function mountWorkspace(
   signal = api.signal,
 ) {
   if (signal.aborted || api.signal.aborted) return () => {};
+  const scrollMode = detectScrollMode(root, surface.scrollContainer);
   const host = root.ownerDocument.createElement("div");
+  host.style.display = "block";
+  host.style.minWidth = "0";
+  host.style.height = scrollMode === "self" ? "100%" : "auto";
+  if (scrollMode === "host") host.style.minHeight = "100%";
   root.append(host);
   const shadow = host.attachShadow({ mode: "open" }),
     style = root.ownerDocument.createElement("style"),
     content = root.ownerDocument.createElement("div");
-  // Carry the host panel's available height through the shadow boundary.
-  style.textContent = ":host { display: block; min-width: 0; height: 100% }" + __ALTHING_CSS__;
-  content.style.height = "100%";
+  style.textContent =
+    ":host { display: block; min-width: 0; -webkit-app-region: no-drag; }" +
+    __ALTHING_CSS__;
+  content.style.height = scrollMode === "self" ? "100%" : "auto";
+  if (scrollMode === "host") content.style.minHeight = "100%";
   shadow.append(style, content);
   const react = createRoot(content),
     controller = new AbortController();
@@ -601,6 +629,7 @@ export function mountWorkspace(
       surface={surface}
       container={root}
       rpc={new RpcClient(api.backend, controller.signal)}
+      scrollMode={scrollMode}
     />,
   );
   function dispose() {
