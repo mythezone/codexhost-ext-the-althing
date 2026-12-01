@@ -281,7 +281,16 @@ export type Report = Omit<
     source_html?: string;
     markdown_content?: string;
     html_content?: string;
+    has_markdown?: boolean;
+    has_html?: boolean;
   };
+export type ChairInterjection = {
+  id: string;
+  agendaId: string | null;
+  subAgendaId: string | null;
+  message: string;
+  createdAt: string;
+};
 export type Counts = {
   agenda_count: number;
   completed_agendas: number;
@@ -297,6 +306,11 @@ export type Topic = Omit<z.infer<typeof topic>, "agendas"> &
   Stamp &
   Counts & { agendas: Agenda[]; reports: Report[]; archives: Archive[] };
 const count = z.number().int().nonnegative();
+export const panelistBinding = z.object({
+  harnessId: z.string(),
+  threadId: z.string().nullable(),
+});
+export type PanelistBinding = z.infer<typeof panelistBinding>;
 export const card = topic
   .pick({
     id: true,
@@ -326,6 +340,9 @@ export const card = topic
     projectLabel: z.string(),
     latest_archive: archive.nullable(),
     activeRunCount: count,
+    panelist_bindings: z.record(panelistBinding).optional(),
+    has_final_report: z.boolean().optional(),
+    latest_report_title: z.string().nullable().optional(),
   });
 export type Card = z.infer<typeof card>;
 export type Capabilities = ReturnType<
@@ -335,5 +352,17 @@ export const reportHead = ({
   html_content,
   markdown_content,
   source_html,
+  has_markdown,
+  has_html,
   ...head
-}: Report): Report => head;
+}: Report): Report => ({
+  ...head,
+  has_markdown:
+    markdown_content !== undefined
+      ? Boolean(markdown_content.trim())
+      : (has_markdown ?? head.format === "markdown"),
+  has_html:
+    html_content !== undefined || source_html !== undefined
+      ? Boolean(html_content?.trim() || source_html?.trim())
+      : (has_html ?? true),
+});

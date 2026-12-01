@@ -113,13 +113,13 @@ npm run test:mobile
 
 | RPC 分组 | 调用说明 |
 | --- | --- |
-| `capabilities, codexhost/*` | 发现方法及宿主工作区。`agents({ cwd?, refresh? })` 返回就绪状态、协作默认值及模型支持的推理等级。 |
-| `topics/*` | 创建、列出、获取、更新或删除议题。`get({ topicId, summaryOnly: true })` 省略长文本，`body({ topicId, kind, resourceId })` 按需取单条发言或任务正文。 |
+| `capabilities, codexhost/*` | 发现已注册的 `methods[]` / `endpoints` 及宿主工作区。`agents({ cwd?, refresh? })` 返回就绪状态、协作默认值及模型支持的推理等级。 |
+| `topics/*` | 创建、列出（`list` 支持可选 `limit`/`offset`，`listPage` 返回分页结果）、获取、更新或删除议题；卡片附带 `panelist_bindings`、`has_final_report` 与 `latest_report_title`。`get({ topicId, summaryOnly: true })` 省略长文本，`body` 与批量 `bodies` 按需取发言或任务正文。 |
 | `agendas/*, sub-agendas/*, dispatches/*, contributions/*` | 创建议程、子议程、任务和发言，也可更新发言摘要与标签。已发表的发言原文不可编辑。 |
-| `council/*` | 智能推荐席位（`recommend-panel`）、一键开会（`convene`）、开关自动派发（`set-auto-dispatch`）、规划议程、派发讨论、生成综述、议程结论和报告。列出任务，按 `runId` 取消或重试。 |
-| `reports/*` | 发布报告，或用 `topicId` 和 `reportId` 单独取完整报告。报告与离线阅读器可指定外壳语言。 |
+| `council/*` | 智能推荐席位（`recommend-panel`，支持从自然语言/语音中识别点名模型）、一键开会（`convene` / `mobile-convene`）、主席会中插话（`interject`）、开关自动派发（`set-auto-dispatch`）、规划议程、派发讨论、生成综述、议程结论和报告。列出实时增强 `runs`，按 `runId` 取消或重试。 |
+| `reports/*` | 发布报告（保留干净 GFM `markdown_content` 并在 `reportHead` 提供 `has_markdown`/`has_html` 标记），或用 `topicId` 和 `reportId` 单独取完整报告。报告与离线阅读器可指定外壳语言。 |
 | `archives/*, exports/*` | 创建与列出归档，使用 `import-begin`、`import-chunk`、`import-commit` 分块导入。按序下载每块 512 KiB 的 ZIP、独立 HTML 或 Markdown 包。 |
-| `operations/get, events/since, transfers/release` | 用 `operationId` 轮询后台回执。大型 JSON 按块解码 base64，拼成 UTF-8 并释放传输资源。用游标回放事件，日志被截断时刷新。 |
+| `operations/get, events/since, transfers/release` | 用 `operationId` 轮询后台回执。大型 JSON 按块解码 base64，拼成 UTF-8 并释放传输资源。用游标回放事件（附带实时 `runs` 状态快照），日志被截断时刷新。 |
 
 <a id="contributing"></a>
 

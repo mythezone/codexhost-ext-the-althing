@@ -232,6 +232,248 @@ export const renderReport = (r: Report, title: string, locale = "en") =>
   r.format === "html"
     ? authoredReport(r, locale)
     : markdownReport(r, title, locale);
+
+const interactiveHtmlTags = new Set(["script", "svg", "canvas", "iframe"]);
+const semanticBlockTags = new Set([
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "p",
+  "ul",
+  "ol",
+  "li",
+  "table",
+  "blockquote",
+  "pre",
+  "article",
+  "section",
+  "main",
+  "div",
+  "dl",
+  "hr",
+]);
+const skippedHtmlTags = new Set([
+  "head",
+  "style",
+  "script",
+  "noscript",
+  "template",
+  "title",
+]);
+
+/**
+ * Derive clean GitHub-Flavored Markdown from semantic HTML reports that do not
+ * embed interactive scripts/SVG/canvas widgets, so narrow mobile clients can
+ * render them natively while still offering the authored HTML view.
+ */
+export function htmlToMarkdown(html: string): string | null {
+  if (!html || !/<[a-z][^>]*>/i.test(html)) return null;
+  const fragment = parseFragment(html);
+  let hasInteractive = false;
+  let hasSemanticBlock = false;
+  function scan(node: P.ParentNode) {
+    for (const child of node.childNodes) {
+      if (!("tagName" in child)) continue;
+      const tag = child.tagName.toLowerCase();
+      if (interactiveHtmlTags.has(tag)) {
+        hasInteractive = true;
+        return;
+      }
+      if (semanticBlockTags.has(tag)) hasSemanticBlock = true;
+      scan(child);
+      if (hasInteractive) return;
+    }
+  }
+  scan(fragment);
+  if (hasInteractive || !hasSemanticBlock) return null;
+
+  const doc = /<body\b/i.test(html) ? parse(html) : fragment;
+  function findTag(node: P.ParentNode, name: string): P.Element | undefined {
+    for (const child of node.childNodes) {
+      if (!("tagName" in child)) continue;
+      if (child.tagName.toLowerCase() === name) return child;
+      const nested = findTag(child, name);
+      if (nested) return nested;
+    }
+    return undefined;
+  }
+  const root: P.ParentNode = findTag(doc, "body") ?? doc;
+
+  function rawText(node: P.ChildNode): string {
+    if (node.nodeName === "#text") return (node as P.TextNode).value;
+    if (!("childNodes" in node)) return "";
+    return node.childNodes.map(rawText).join("");
+  }
+
+  function inlineCode(text: string): string {
+    const clean = text.replace(/\r?\n/g, " ");
+    const ticks = clean.includes("`") ? "``" : "`";
+    return clean.startsWith("`") || clean.endsWith("`")
+      ? `${ticks} ${clean} ${ticks}`
+      : `${ticks}${clean}${ticks}`;
+  }
+
+  function renderTable(tableEl: P.Element): string {
+    const rows: string[][] = [];
+    function collectRows(node: P.ParentNode) {
+      for (const child of node.childNodes) {
+        if (!("tagName" in child)) continue;
+        const tag = child.tagName.toLowerCase();
+        if (tag === "tr") {
+          const cells: string[] = [];
+          for (const cell of child.childNodes) {
+            if (!("tagName" in cell)) continue;
+            const ctag = cell.tagName.toLowerCase();
+            if (ctag === "th" || ctag === "td") {
+              const value = renderChildren(cell, 0)
+                .replace(/\s*\n+\s*/g, " ")
+                .replace(/\|/g, "\\|")
+                .trim();
+              cells.push(value);
+            }
+          }
+          if (cells.length) rows.push(cells);
+        } else if (tag === "thead" || tag === "tbody" || tag === "tfoot") {
+          collectRows(child);
+        }
+      }
+    }
+    collectRows(tableEl);
+    if (!rows.length) return "";
+    const cols = Math.max(...rows.map((r) => r.length));
+    const pad = (row: string[]) =>
+      "| " +
+      Array.from({ length: cols }, (_, i) => row[i] ?? "").join(" | ") +
+      " |";
+    const header = pad(rows[0]);
+    const divider = "| " + Array.from({ length: cols }, () => "---").join(" | ") + " |";
+    const body = rows.slice(1).map(pad);
+    return "\n\n" + [header, divider, ...body].join("\n") + "\n\n";
+  }
+
+  function renderList(listEl: P.Element, depth: number): string {
+    const ordered = listEl.tagName.toLowerCase() === "ol";
+    const lines: string[] = [];
+    let idx = 1;
+    for (const child of listEl.childNodes) {
+      if (!("tagName" in child) || child.tagName.toLowerCase() !== "li") continue;
+      const prefix = `${"  ".repeat(depth)}${ordered ? `${idx++}.` : "-"} `;
+      const parts: string[] = [];
+      const nestedLists: string[] = [];
+      for (const itemChild of child.childNodes) {
+        if (
+          "tagName" in itemChild &&
+          (itemChild.tagName.toLowerCase() === "ul" ||
+            itemChild.tagName.toLowerCase() === "ol")
+        ) {
+          nestedLists.push(renderList(itemChild, depth + 1).trimEnd());
+        } else {
+          parts.push(renderNode(itemChild, depth + 1));
+        }
+      }
+      const lineText = parts
+        .join("")
+        .replace(/\n+/g, " ")
+        .replace(/\s{2,}/g, " ")
+        .trim();
+      if (lineText) lines.push(prefix + lineText);
+      for (const nested of nestedLists) {
+        if (nested.trim()) lines.push(nested);
+      }
+    }
+    if (!lines.length) return "";
+    return depth === 0 ? "\n\n" + lines.join("\n") + "\n\n" : "\n" + lines.join("\n");
+  }
+
+  function renderChildren(parent: P.ParentNode, depth: number): string {
+    return parent.childNodes.map((n) => renderNode(n, depth)).join("");
+  }
+
+  function renderNode(node: P.ChildNode, depth: number): string {
+    if (node.nodeName === "#text") {
+      return (node as P.TextNode).value.replace(/\s+/g, " ");
+    }
+    if (!("tagName" in node)) return "";
+    const tag = node.tagName.toLowerCase();
+    if (skippedHtmlTags.has(tag)) return "";
+    if (/^h[1-6]$/.test(tag)) {
+      const level = Number(tag[1]);
+      const text = renderChildren(node, depth).replace(/\s+/g, " ").trim();
+      return text ? `\n\n${"#".repeat(level)} ${text}\n\n` : "";
+    }
+    if (tag === "p") {
+      const text = renderChildren(node, depth).trim();
+      return text ? `\n\n${text}\n\n` : "";
+    }
+    if (tag === "br") return "\n";
+    if (tag === "hr") return "\n\n---\n\n";
+    if (tag === "strong" || tag === "b") {
+      const text = renderChildren(node, depth).trim();
+      return text ? `**${text}**` : "";
+    }
+    if (tag === "em" || tag === "i") {
+      const text = renderChildren(node, depth).trim();
+      return text ? `*${text}*` : "";
+    }
+    if (tag === "del" || tag === "s") {
+      const text = renderChildren(node, depth).trim();
+      return text ? `~~${text}~~` : "";
+    }
+    if (tag === "code") {
+      const text = rawText(node);
+      return text ? inlineCode(text) : "";
+    }
+    if (tag === "pre") {
+      const text = rawText(node).replace(/^\r?\n|\r?\n$/g, "");
+      if (!text.trim()) return "";
+      const fence = text.includes("```") ? "````" : "```";
+      return `\n\n${fence}\n${text}\n${fence}\n\n`;
+    }
+    if (tag === "a") {
+      const text = renderChildren(node, depth).trim();
+      const href = (node.attrs.find((a) => a.name === "href")?.value ?? "").trim();
+      if (!text) return "";
+      if (href && /^(?:https?:|mailto:|#)/i.test(href) && href !== text) {
+        return `[${text}](${href})`;
+      }
+      return text;
+    }
+    if (tag === "blockquote") {
+      const inner = renderChildren(node, depth).trim();
+      if (!inner) return "";
+      const quoted = inner
+        .split("\n")
+        .map((line) => (line.trim() ? `> ${line.trim()}` : ">"))
+        .join("\n");
+      return `\n\n${quoted}\n\n`;
+    }
+    if (tag === "ul" || tag === "ol") return renderList(node, depth);
+    if (tag === "table") return renderTable(node);
+    if (
+      tag === "div" ||
+      tag === "section" ||
+      tag === "article" ||
+      tag === "main" ||
+      tag === "header" ||
+      tag === "footer"
+    ) {
+      const inner = renderChildren(node, depth).trim();
+      return inner ? `\n\n${inner}\n\n` : "";
+    }
+    return renderChildren(node, depth);
+  }
+
+  const out = renderChildren(root, 0)
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+$/g, ""))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return out || null;
+}
 // Localize only the publication chrome. Source offsets preserve authored documents and CSP hashes.
 export function publicationHtml(report: Report, language: string) {
   const source = report.html_content ?? "";

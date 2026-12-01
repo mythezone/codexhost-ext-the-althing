@@ -10,7 +10,16 @@ import { Store, resolveDataDir, archivePath } from "./storage.ts";
 import { CodexHostBridge, modelRef } from "./codexhost-bridge.ts";
 import { Orchestrator } from "./orchestrator.ts";
 import { Council, hydrate, topicSummary, input } from "./domain/council.ts";
-import { id, json, reportHead, type Kind, type Json } from "./domain/models.ts";
+import {
+  id,
+  json,
+  now,
+  reportHead,
+  uid,
+  type ChairInterjection,
+  type Kind,
+  type Json,
+} from "./domain/models.ts";
 import { capabilities } from "./domain/protocols.ts";
 import {
   snapshot,
@@ -30,9 +39,11 @@ const handlers = [
   "codexhost/harnesses",
   "codexhost/harness-inspect",
   "topics/list",
+  "topics/listPage",
   "topics/create",
   "topics/get",
   "topics/body",
+  "topics/bodies",
   "topics/update",
   "topics/delete",
   "agendas/create",
@@ -59,6 +70,8 @@ const handlers = [
   "council/plan-topic",
   "council/recommend-panel",
   "council/convene",
+  "council/mobile-convene",
+  "council/interject",
   "council/set-auto-dispatch",
   "council/cancel-run",
   "council/retry-run",
@@ -195,18 +208,48 @@ export async function engine(
           z.string().optional().parse(p.cwd),
           z.boolean().optional().parse(p.refresh),
         );
-      case "topics/list":
-        return store.list(
-          z
-            .object({
-              status: z.string().optional(),
-              q: z.string().optional(),
-              tag: z.string().optional(),
-              projectCwd: z.string().optional(),
-            })
-            .strict()
-            .parse(p),
-        );
+      case "topics/list": {
+        const req = z
+          .object({
+            status: z.string().nullish(),
+            q: z.string().nullish(),
+            tag: z.string().nullish(),
+            projectCwd: z.string().nullish(),
+            limit: z.number().int().positive().max(500).nullish(),
+            offset: index.nullish(),
+          })
+          .strict()
+          .parse(p);
+        return store.list({
+          status: req.status ?? undefined,
+          q: req.q ?? undefined,
+          tag: req.tag ?? undefined,
+          projectCwd: req.projectCwd ?? undefined,
+          limit: req.limit ?? undefined,
+          offset: req.offset ?? undefined,
+        });
+      }
+      case "topics/listPage": {
+        const req = z
+          .object({
+            status: z.string().nullish(),
+            q: z.string().nullish(),
+            tag: z.string().nullish(),
+            projectCwd: z.string().nullish(),
+            limit: z.number().int().positive().max(500).nullish(),
+            offset: index.nullish(),
+          })
+          .strict()
+          .parse(p);
+        return store.listPage({
+          status: req.status ?? undefined,
+          q: req.q ?? undefined,
+          tag: req.tag ?? undefined,
+          projectCwd: req.projectCwd ?? undefined,
+          limit: req.limit ?? undefined,
+          offset: req.offset ?? undefined,
+        });
+      }
       case "topics/create":
         return store.transaction(null, (c) => {
           const data = { ...input(p.data ?? p) };
@@ -232,6 +275,36 @@ export async function engine(
           return {
             text: "full_content" in row ? row.full_content : row.prompt_full,
           };
+        });
+      }
+      case "topics/bodies": {
+        const req = z
+          .object({
+            topicId: id,
+            items: z
+              .array(
+                z
+                  .object({
+                    kind: z.enum(["contribution", "dispatch"]),
+                    resourceId: id,
+                  })
+                  .strict(),
+              )
+              .max(200),
+          })
+          .strict()
+          .parse(p);
+        return store.serial(async () => {
+          const council = new Council(await store.load(req.topicId));
+          const texts: Record<string, string> = {};
+          for (const item of req.items) {
+            const row = council.get(item.kind, item.resourceId);
+            if (row.topic_id !== council.tree.id)
+              throw Error("Unknown resource in this topic");
+            texts[item.resourceId] =
+              "full_content" in row ? row.full_content : row.prompt_full;
+          }
+          return { texts };
         });
       }
       case "topics/update":
@@ -317,11 +390,25 @@ export async function engine(
       }
       case "transfers/release":
         return store.serial(() => store.release(id.parse(p.transferId)));
-      case "events/since":
-        return store.since(
-          index.parse(p.cursor),
-          id.optional().parse(p.topicId),
-        );
+      case "events/since": {
+        const req = z
+          .object({
+            cursor: index.nullish(),
+            topicId: id.nullish(),
+            includeRuns: z.boolean().nullish(),
+            locale: z.string().nullish(),
+          })
+          .strict()
+          .parse(p);
+        const topicId = req.topicId ?? undefined;
+        const page = await store.since(req.cursor ?? 0, topicId);
+        if (req.includeRuns === false) return page;
+        const runs = await council.mobileRunsSince(topicId, {
+          includeRuns: req.includeRuns ?? undefined,
+          locale,
+        });
+        return { ...page, runs };
+      }
       case "council/dispatch-round":
         return council.dispatchRound(tid(), id.parse(p.subAgendaId), { ...p, locale });
       case "council/synthesize-sub-agenda":
@@ -529,6 +616,180 @@ export async function engine(
         );
         return { topic: latest, planRun, recommendation };
       }
+      case "council/mobile-convene": {
+        const req = z
+          .object({
+            prompt: z.string().trim().min(1),
+            projectCwd: z.string().nullish(),
+            protocolId: z
+              .enum(["council-standard", "adversarial-debate", "rapid-panel"])
+              .nullish(),
+            autoRecommendPanel: z.boolean().nullish(),
+            autoStart: z.boolean().nullish(),
+            expertCount: z.number().int().min(1).max(6).nullish(),
+            locale: z.string().nullish(),
+          })
+          .strict()
+          .parse(p);
+        const promptText = req.prompt.trim();
+        const split = splitPrompt(promptText);
+        const title = split.title.trim();
+        if (!title) throw Error("Council prompt is required.");
+        const description = split.description;
+
+        let workspace = req.projectCwd?.trim() || "";
+        let workspaceLabel = "";
+        const projects = await bridge
+          .workspaces({ limit: 50 })
+          .then((r) => r.projects as { cwd?: string; name?: string }[])
+          .catch(() => []);
+        if (workspace && path.isAbsolute(workspace)) {
+          workspaceLabel =
+            projects.find((item) => item.cwd === workspace)?.name ||
+            workspace.split(/[\\/]/).filter(Boolean).pop() ||
+            workspace;
+        } else {
+          const first = projects.find(
+            (item) => typeof item.cwd === "string" && path.isAbsolute(item.cwd),
+          );
+          if (first?.cwd) {
+            workspace = first.cwd;
+            workspaceLabel =
+              first.name ||
+              workspace.split(/[\\/]/).filter(Boolean).pop() ||
+              workspace;
+          }
+        }
+
+        const autoRecommend = req.autoRecommendPanel !== false;
+        const autoStart = req.autoStart !== false;
+        if (autoStart && !path.isAbsolute(workspace)) {
+          throw Error(
+            "NO_WORKSPACE: Choose a project workspace to convene a council.",
+          );
+        }
+
+        const defaultProtocol = (
+          ["council-standard", "adversarial-debate", "rapid-panel"].includes(
+            String(settings.defaultProtocol),
+          )
+            ? settings.defaultProtocol
+            : "council-standard"
+        ) as CouncilProtocolId;
+
+        let recommendation = null;
+        if (autoRecommend) {
+          const { agents } = await bridge.listAgents(workspace || undefined);
+          recommendation = recommendPanel({
+            prompt: promptText,
+            agents,
+            workspace,
+            workspaceLabel,
+            protocol: req.protocolId ?? undefined,
+            defaultProtocol,
+            expertCount: req.expertCount ?? undefined,
+            locale,
+          });
+          if (!recommendation.readyCount) {
+            throw Error(
+              "NO_READY_AGENTS: No ready CodexHost agents are available.",
+            );
+          }
+        }
+
+        const protocol =
+          req.protocolId ?? recommendation?.protocol ?? defaultProtocol;
+        const hostMeta = {
+          project_cwd: workspace,
+          project_label: workspaceLabel,
+          ...(recommendation?.host ?? {}),
+          auto_dispatch: autoStart && autoRecommend,
+          auto_assign_roles: autoStart && autoRecommend,
+        };
+
+        const created = await store.transaction(null, (c) => {
+          c.create("topic", {
+            title,
+            subtitle: "",
+            description,
+            domain_tags: [],
+            protocol_id: protocol,
+            status: autoStart ? "in_progress" : "draft",
+            panelists: recommendation?.panelists ?? [],
+            moderator: recommendation?.moderator ?? {},
+            metadata: metadata({ codexhost: hostMeta }),
+            agendas: [],
+          });
+          return hydrate(c.tree);
+        });
+
+        let planRun = null;
+        if (autoStart) {
+          planRun = await council.moderate("plan", created.id, { locale });
+        }
+        const latest = await store.serial(async () =>
+          hydrate(await store.load(created.id)),
+        );
+        return {
+          topicId: latest.id,
+          status: latest.status,
+          panelists: latest.panelists,
+          topic: latest,
+          planRun: planRun ?? null,
+          recommendation: recommendation ?? null,
+        };
+      }
+      case "council/interject": {
+        const req = z
+          .object({
+            topicId: id,
+            agendaId: id.nullish(),
+            subAgendaId: id.nullish(),
+            message: z.string().trim().min(1).max(4000),
+          })
+          .strict()
+          .parse(p);
+        const { value: interjection, seq } = await store.transactionWithSeq(
+          req.topicId,
+          (c) => {
+            if (c.tree.status === "archived")
+              throw Error("Cannot interject in an archived council");
+            let agendaId: string | null = null;
+            let subAgendaId: string | null = null;
+            if (req.agendaId) {
+              agendaId = c.get("agenda", req.agendaId).id;
+            }
+            if (req.subAgendaId) {
+              const sub = c.get("sub_agenda", req.subAgendaId);
+              if (agendaId && sub.agenda_id !== agendaId)
+                throw Error(
+                  "Sub-agenda does not belong to the specified agenda",
+                );
+              agendaId = sub.agenda_id;
+              subAgendaId = sub.id;
+            }
+            const existing = input(c.tree.metadata.codexhost ?? {});
+            const prev = Array.isArray(existing.interjections)
+              ? existing.interjections
+              : [];
+            const record: ChairInterjection = {
+              id: uid(),
+              agendaId,
+              subAgendaId,
+              message: req.message,
+              createdAt: now(),
+            };
+            c.tree.metadata.codexhost = json.parse({
+              ...existing,
+              interjections: [...prev, record],
+            });
+            c.tree.updated_at = record.createdAt;
+            c.emit("chair.interjected", record.id);
+            return record;
+          },
+        );
+        return { ok: true, seq, interjection };
+      }
       case "council/set-auto-dispatch": {
         const enabled = z.boolean().parse(p.enabled);
         return store.transaction(tid(), (c) => {
@@ -545,8 +806,20 @@ export async function engine(
         return council.cancel(tid(), id.parse(p.runId));
       case "council/retry-run":
         return council.retry(tid(), id.parse(p.runId));
-      case "council/runs":
-        return council.runs(tid());
+      case "council/runs": {
+        const req = z
+          .object({
+            topicId: id,
+            activeOnly: z.boolean().nullish(),
+            locale: z.string().nullish(),
+          })
+          .strict()
+          .parse(p);
+        return council.enrichedRuns(req.topicId, {
+          activeOnly: req.activeOnly ?? undefined,
+          locale,
+        });
+      }
     }
     const [group, action] = method.split("/"),
       spec = groups[group];

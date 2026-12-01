@@ -25,9 +25,14 @@ import {
   id,
   roundType,
   contributionKind,
+  type ChairInterjection,
   type Json,
 } from "./domain/models.ts";
-import { roundPrompt, moderatorPrompt } from "./domain/protocols.ts";
+import {
+  roundPrompt,
+  moderatorPrompt,
+  readInterjections,
+} from "./domain/protocols.ts";
 
 const config = z.object({
   harnessId: z.string().min(1).default("codex"),
@@ -85,6 +90,25 @@ export type Run = {
   task?: string;
   refs?: string[];
 };
+export type MobileRunStatus = {
+  runId: string;
+  topicId: string;
+  kind: RunKind;
+  panelistId: string;
+  panelistName: string;
+  harnessId: string;
+  threadId: string | null;
+  roundNumber: number;
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  startedAt: string;
+  elapsedMs: number;
+  stepSummary?: string;
+  agendaId?: string;
+  subAgendaId?: string;
+  contributionId?: string;
+  reportId?: string;
+  error?: string;
+};
 type State = {
   project_cwd: string;
   project_label: string;
@@ -92,8 +116,98 @@ type State = {
   moderator_config?: Config;
   auto_dispatch?: boolean;
   auto_assign_roles?: boolean;
+  interjections?: ChairInterjection[];
   runs: Run[];
 };
+function buildStepSummary(tree: StoredTopic, r: Run, locale: Locale): string {
+  const l = (en: string, zh: string) => translate(locale, en, zh);
+  if (r.status === "failed") return r.error?.trim() || l("Failed", "执行失败");
+  if (r.status === "cancelled")
+    return r.error?.trim() || l("Cancelled", "已取消");
+  if (live(r) && r.progressText?.trim()) return r.progressText.trim();
+  const agenda = r.agendaId
+    ? tree.agendas.find((a) => a.id === r.agendaId)
+    : undefined;
+  const sub = r.subAgendaId
+    ? tree.agendas
+        .flatMap((a) => a.sub_agendas)
+        .find((s) => s.id === r.subAgendaId)
+    : undefined;
+  const scope = sub?.code || sub?.title || agenda?.code || agenda?.title || "";
+  let base: string;
+  if (r.kind === "panelist") {
+    if (r.roundType === "critique")
+      base = l("Peer critique", "正在交叉质询") + (scope ? " " + scope : "");
+    else if (r.roundType === "rebuttal")
+      base = l("Rebuttal", "正在反驳回应") + (scope ? " " + scope : "");
+    else if (r.roundType === "synthesis_request")
+      base = l("Synthesis input", "正在补充综述") + (scope ? " " + scope : "");
+    else
+      base =
+        l("Opening statement", "正在首轮立论") + (scope ? " " + scope : "");
+  } else if (r.kind === "plan") {
+    base = l("Planning council agendas", "正在规划议程");
+  } else if (r.kind === "synthesis") {
+    base = l("Synthesizing", "正在综述") + (scope ? " " + scope : "");
+  } else if (r.kind === "agenda_conclusion") {
+    base = l("Concluding agenda", "正在总结议程") + (scope ? " " + scope : "");
+  } else {
+    base = l("Generating final report", "正在撰写最终报告");
+  }
+  if (r.status === "queued") return l("Queued · ", "排队中 · ") + base;
+  if (r.status === "completed") return l("Completed · ", "已完成 · ") + base;
+  return base;
+}
+export function toMobileRunStatus(
+  tree: StoredTopic,
+  r: Run,
+  locale?: Locale,
+  nowMs = Date.now(),
+): MobileRunStatus {
+  const effectiveLocale = locale ?? r.locale ?? "en";
+  const panelist = r.panelistId
+    ? tree.panelists.find((p) => p.id === r.panelistId)
+    : undefined;
+  const panelistId = r.panelistId ?? "moderator";
+  const panelistName =
+    r.attribution?.panelist_name ||
+    panelist?.name ||
+    (r.kind === "panelist"
+      ? panelistId
+      : tree.moderator.name || translate(effectiveLocale, "Moderator", "主持人"));
+  const startMs = Date.parse(r.startedAt);
+  const endMs = r.finishedAt ? Date.parse(r.finishedAt) : nowMs;
+  const elapsedMs =
+    Number.isFinite(startMs) && Number.isFinite(endMs)
+      ? Math.max(0, Math.round(endMs - startMs))
+      : 0;
+  const stepSummary = buildStepSummary(tree, r, effectiveLocale);
+  return {
+    runId: r.id,
+    topicId: r.topicId,
+    kind: r.kind,
+    panelistId,
+    panelistName,
+    harnessId: r.harnessId,
+    threadId: r.threadId ?? null,
+    roundNumber: r.roundNumber ?? 0,
+    status: r.status,
+    startedAt: r.startedAt,
+    elapsedMs,
+    ...(stepSummary ? { stepSummary } : {}),
+    ...(r.agendaId ? { agendaId: r.agendaId } : {}),
+    ...(r.subAgendaId ? { subAgendaId: r.subAgendaId } : {}),
+    ...(r.contributionId ? { contributionId: r.contributionId } : {}),
+    ...(r.reportId ? { reportId: r.reportId } : {}),
+    ...(r.error ? { error: r.error } : {}),
+  };
+}
+function unwrapMarkdownFence(text: string): string {
+  const match = /^```(?:markdown|md)[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(
+    text.trim(),
+  );
+  return match ? match[1].trim() : text;
+}
 function hasDiscussions(t: StoredTopic) {
   return t.agendas.some((a) =>
     a.sub_agendas.some(
@@ -643,6 +757,11 @@ export class Orchestrator {
             })),
         }));
     const hostState = state(c.tree);
+    const interjections = readInterjections(
+      c.tree.metadata,
+      r.agendaId,
+      r.subAgendaId,
+    );
     const ctx = {
       topic: t.title,
       description: t.description,
@@ -657,6 +776,7 @@ export class Orchestrator {
       !hasDiscussions(c.tree)
         ? { auto_assign_roles: true }
         : {}),
+      ...(interjections.length ? { chair_interjections: interjections } : {}),
       agendas,
       failed_slots: hostState.runs
         .filter((r) => r.status === "failed" || r.status === "cancelled")
@@ -975,7 +1095,7 @@ export class Orchestrator {
           }
         }
       } else {
-        let body = text,
+        let body = r.kind === "report" ? unwrapMarkdownFence(text) : text,
           title = c.tree.title;
         if (r.agendaId) title = c.get("agenda", r.agendaId).title;
         if (r.kind === "agenda_conclusion") {
@@ -1105,6 +1225,56 @@ export class Orchestrator {
     return this.store.serial(
       async () => state(await this.store.load(tid)).runs,
     );
+  }
+  async enrichedRuns(
+    tid: string,
+    opts: { activeOnly?: boolean; locale?: Locale } = {},
+  ): Promise<(Run & MobileRunStatus)[]> {
+    return this.store.serial(async () => {
+      const tree = await this.store.load(tid);
+      const list = state(tree).runs;
+      const filtered = opts.activeOnly ? list.filter(live) : list;
+      const nowMs = Date.now();
+      return filtered.map((r) => ({
+        ...r,
+        ...toMobileRunStatus(tree, r, opts.locale, nowMs),
+      }));
+    });
+  }
+  async mobileRunsSince(
+    tid?: string,
+    opts: { includeRuns?: boolean; locale?: Locale } = {},
+  ): Promise<MobileRunStatus[]> {
+    if (tid) {
+      return this.store.serial(async () => {
+        try {
+          const tree = await this.store.load(tid);
+          const nowMs = Date.now();
+          return state(tree)
+            .runs.slice(-50)
+            .map((r) => toMobileRunStatus(tree, r, opts.locale, nowMs));
+        } catch {
+          return [];
+        }
+      });
+    }
+    const activeIds = await this.store.activeTopicIds();
+    if (!activeIds.length) return [];
+    return this.store.serial(async () => {
+      const nowMs = Date.now();
+      const out: MobileRunStatus[] = [];
+      for (const topicId of activeIds.slice(0, 20)) {
+        try {
+          const tree = await this.store.load(topicId);
+          for (const r of state(tree).runs) {
+            if (live(r)) out.push(toMobileRunStatus(tree, r, opts.locale, nowMs));
+          }
+        } catch {
+          // Ignore deleted or unreadable topic races.
+        }
+      }
+      return out;
+    });
   }
   async dispose() {
     this.disposed = true;

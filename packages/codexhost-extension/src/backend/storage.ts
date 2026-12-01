@@ -305,7 +305,7 @@ export class Store {
       );
     return { ...tree, reports };
   }
-  transaction<T>(
+  private runTransaction<T>(
     tid: string | null,
     change: (c: Council, files: Files) => T | Promise<T>,
   ) {
@@ -322,7 +322,7 @@ export class Store {
           (await this.exists(topicPath(t.id) + "/topic.json")))
       )
         throw Error("Topic ID already exists");
-      if (!c.events.length && !files.size) return value;
+      if (!c.events.length && !files.size) return { value, seq: index.eventSeq };
       const newIds = [
         ...c.insertedIds,
         ...t.archives
@@ -368,8 +368,20 @@ export class Store {
       }));
       files.set("index.json", JSON.stringify(index));
       await this.commit(files, [], events);
-      return value;
+      return { value, seq: index.eventSeq };
     });
+  }
+  transaction<T>(
+    tid: string | null,
+    change: (c: Council, files: Files) => T | Promise<T>,
+  ) {
+    return this.runTransaction(tid, change).then((res) => res.value);
+  }
+  transactionWithSeq<T>(
+    tid: string | null,
+    change: (c: Council, files: Files) => T | Promise<T>,
+  ) {
+    return this.runTransaction(tid, change);
   }
   remove(tid: string) {
     return this.serial(async () => {
@@ -396,41 +408,112 @@ export class Store {
       return { id: tid };
     });
   }
+  private async upgradeCard(c: Card): Promise<Card> {
+    if (
+      c.panelist_bindings !== undefined &&
+      c.has_final_report !== undefined &&
+      c.latest_report_title !== undefined
+    )
+      return c;
+    try {
+      return toCard(await this.load(c.id));
+    } catch {
+      const bindings: Record<string, { harnessId: string; threadId: string | null }> = {};
+      for (const p of c.panelists) {
+        if (p.provider) bindings[p.id] = { harnessId: p.provider, threadId: null };
+      }
+      return {
+        ...c,
+        panelist_bindings: c.panelist_bindings ?? bindings,
+        has_final_report: c.has_final_report ?? Boolean(c.final_report_id),
+        latest_report_title: c.latest_report_title ?? null,
+      };
+    }
+  }
+  private async matchCards(filter: {
+    status?: string;
+    q?: string;
+    tag?: string;
+    projectCwd?: string;
+  }) {
+    const matches: Card[] = [],
+      query = filter.q?.toLowerCase();
+    for (const c of (await this.index()).cards.reverse()) {
+      if (
+        (filter.status && c.status !== filter.status) ||
+        (filter.tag && !c.domain_tags.includes(filter.tag)) ||
+        (filter.projectCwd && c.projectCwd !== filter.projectCwd)
+      )
+        continue;
+      if (
+        query &&
+        ![c.title, c.subtitle, c.description, ...c.domain_tags]
+          .join(" ")
+          .toLowerCase()
+          .includes(query)
+      ) {
+        if (
+          c.description.length < 2048 ||
+          !(await this.load(c.id)).description.toLowerCase().includes(query)
+        )
+          continue;
+      }
+      matches.push(c);
+    }
+    return matches;
+  }
   list(
     filter: {
       status?: string;
       q?: string;
       tag?: string;
       projectCwd?: string;
+      limit?: number;
+      offset?: number;
     } = {},
   ) {
     return this.serial(async () => {
-      const matches: Card[] = [],
-        query = filter.q?.toLowerCase();
-      for (const c of (await this.index()).cards.reverse()) {
-        if (
-          (filter.status && c.status !== filter.status) ||
-          (filter.tag && !c.domain_tags.includes(filter.tag)) ||
-          (filter.projectCwd && c.projectCwd !== filter.projectCwd)
-        )
-          continue;
-        if (
-          query &&
-          ![c.title, c.subtitle, c.description, ...c.domain_tags]
-            .join(" ")
-            .toLowerCase()
-            .includes(query)
-        ) {
-          if (
-            c.description.length < 2048 ||
-            !(await this.load(c.id)).description.toLowerCase().includes(query)
-          )
-            continue;
-        }
-        matches.push(c);
-      }
-      return matches;
+      const matches = await this.matchCards(filter);
+      const offset = filter.offset ?? 0;
+      const sliced =
+        filter.limit !== undefined
+          ? matches.slice(offset, offset + filter.limit)
+          : offset > 0
+            ? matches.slice(offset)
+            : matches;
+      return Promise.all(sliced.map((c) => this.upgradeCard(c)));
     });
+  }
+  listPage(
+    filter: {
+      status?: string;
+      q?: string;
+      tag?: string;
+      projectCwd?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ) {
+    return this.serial(async () => {
+      const matches = await this.matchCards(filter);
+      const total = matches.length;
+      const offset = filter.offset ?? 0;
+      const limit = filter.limit ?? 50;
+      const sliced = matches.slice(offset, offset + limit);
+      const items = await Promise.all(sliced.map((c) => this.upgradeCard(c)));
+      return {
+        items,
+        total,
+        hasMore: offset + items.length < total,
+      };
+    });
+  }
+  activeTopicIds() {
+    return this.serial(async () =>
+      (await this.index()).cards
+        .filter((c) => c.activeRunCount > 0)
+        .map((c) => c.id),
+    );
   }
   since(cursor = 0, tid?: string) {
     return this.serial(async () => {

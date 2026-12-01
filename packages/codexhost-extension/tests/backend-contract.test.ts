@@ -96,6 +96,14 @@ test("built entry registers and exercises every RPC, including delegation, archi
     const cap = await call("capabilities");
     assert.ok(new Ajv2020({ strict: false }).validate(capSchema, cap));
     assert.equal(cap.auth.write_requires_key, false);
+    assert.ok(Array.isArray(cap.methods));
+    for (const m of [
+      "althing/topics/listPage",
+      "althing/topics/bodies",
+      "althing/council/mobile-convene",
+      "althing/council/interject",
+    ])
+      assert.ok(cap.methods.includes(m), "capabilities.methods missing " + m);
     assert.equal((await call("codexhost/status")).connected, true);
     host.options.infoDelay = 1750;
     const receipt = await b.raw("codexhost/status");
@@ -127,6 +135,14 @@ test("built entry registers and exercises every RPC, including delegation, archi
       ).length,
       1,
     );
+    const listPage = await call("topics/listPage", {
+      projectCwd: "/projects/study",
+      limit: 10,
+      offset: 0,
+    });
+    assert.equal(listPage.total, 1);
+    assert.equal(listPage.hasMore, false);
+    assert.equal(listPage.items.length, 1);
     await call("agendas/create", { ...p, data: { id: "b", title: "Extra" } });
     await call("agendas/update", {
       ...p,
@@ -179,6 +195,21 @@ test("built entry registers and exercises every RPC, including delegation, archi
         resourceId: "manual",
       }),
       { text: "Full question" },
+    );
+    assert.deepEqual(
+      await call("topics/bodies", {
+        ...p,
+        items: [
+          { kind: "contribution", resourceId: "manual-response" },
+          { kind: "dispatch", resourceId: "manual" },
+        ],
+      }),
+      {
+        texts: {
+          "manual-response": "Verbatim",
+          manual: "Full question",
+        },
+      },
     );
     const full = await call("topics/get", p);
     assert.deepEqual(
@@ -291,8 +322,24 @@ test("built entry registers and exercises every RPC, including delegation, archi
       topicId: convened.topic.id,
       enabled: false,
     });
+    const interjected = await call("council/interject", {
+      topicId: convened.topic.id,
+      message: "Focus on mobile latency",
+    });
+    assert.equal(interjected.ok, true);
+    assert.equal(typeof interjected.seq, "number");
     await call("topics/delete", { topicId: convened.topic.id });
-    assert.ok((await call("events/since", { cursor: 0 })).activeRunCount >= 4);
+    const mobileConvened = await call("council/mobile-convene", {
+      prompt: "Mobile contract convene",
+      autoStart: false,
+    });
+    assert.ok(mobileConvened.topicId);
+    assert.equal(mobileConvened.status, "draft");
+    assert.ok(mobileConvened.panelists.length >= 1);
+    await call("topics/delete", { topicId: mobileConvened.topicId });
+    const since = await call("events/since", { cursor: 0 });
+    assert.ok(since.activeRunCount >= 4);
+    assert.ok(Array.isArray(since.runs));
     await assert.rejects(call("operations/get", { operationId: "unknown" }));
     assert.deepEqual(
       [...b.handlers.keys()].sort(),

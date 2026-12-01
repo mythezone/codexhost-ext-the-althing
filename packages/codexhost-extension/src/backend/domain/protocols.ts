@@ -1,5 +1,43 @@
 import { translate, type Locale } from "../../shared/i18n.ts";
-import type { Topic, SubAgenda, Contribution } from "./models.ts";
+import type {
+  Topic,
+  SubAgenda,
+  Contribution,
+  ChairInterjection,
+} from "./models.ts";
+
+export function readInterjections(
+  metadata: Record<string, unknown> | undefined,
+  agendaId?: string,
+  subAgendaId?: string,
+): ChairInterjection[] {
+  const host = metadata?.codexhost;
+  if (!host || typeof host !== "object" || Array.isArray(host)) return [];
+  const raw = (host as Record<string, unknown>).interjections;
+  if (!Array.isArray(raw)) return [];
+  const items: ChairInterjection[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.message !== "string" || !rec.message.trim()) continue;
+    const entryAgenda =
+      typeof rec.agendaId === "string" && rec.agendaId ? rec.agendaId : null;
+    const entrySub =
+      typeof rec.subAgendaId === "string" && rec.subAgendaId
+        ? rec.subAgendaId
+        : null;
+    if (agendaId && entryAgenda && entryAgenda !== agendaId) continue;
+    if (subAgendaId && entrySub && entrySub !== subAgendaId) continue;
+    items.push({
+      id: typeof rec.id === "string" ? rec.id : "",
+      agendaId: entryAgenda,
+      subAgendaId: entrySub,
+      message: rec.message.trim(),
+      createdAt: typeof rec.createdAt === "string" ? rec.createdAt : "",
+    });
+  }
+  return items;
+}
 
 const definitions = [
   [
@@ -38,7 +76,7 @@ export const protocols = definitions.map(
 export function capabilities(methods: string[]) {
   return {
     service: "the-althing",
-    api_version: "1.0.0",
+    api_version: "1.4.0",
     protocol_version: "1.0",
     skills_distributed_by_server: false,
     public_base_url: "",
@@ -61,6 +99,12 @@ export function capabilities(methods: string[]) {
       archive_import: true,
       runtime_themes: false,
       plugin_registry: false,
+      report_markdown_hints: true,
+      paginated_topics: true,
+      live_run_status: true,
+      batch_body_fetch: true,
+      mobile_convene: true,
+      chair_interjection: true,
     },
     protocols,
     exporters: [
@@ -81,6 +125,7 @@ export function capabilities(methods: string[]) {
       id,
       name: id,
     })),
+    methods: [...methods],
     endpoints: Object.fromEntries(
       methods.map((path) => [path, { method: "invoke", path }]),
     ),
@@ -94,6 +139,7 @@ export function roundPrompt(
   locale: Locale = "en",
 ) {
   const l = (en: string, zh: string) => translate(locale, en, zh);
+  const interjections = readInterjections(t.metadata, s.agenda_id, s.id);
   const instruction =
     type === "critique"
       ? l(
@@ -118,6 +164,13 @@ export function roundPrompt(
       .flatMap((a) => a.sub_agendas)
       .filter((dep) => s.depends_on.includes(dep.id))
       .map((dep) => dep.id + " / " + dep.synthesis_summary),
+    ...(interjections.length
+      ? [
+          l("Chair guidance:", "主席会中补充指示：") +
+            "\n" +
+            interjections.map((item) => "- " + item.message).join("\n"),
+        ]
+      : []),
     instruction,
     ...targets.map(
       (c) => c.id + " / " + c.panelist_name + "\n" + c.full_content,
@@ -148,7 +201,7 @@ export function moderatorPrompt(kind: string, context: unknown) {
     agenda_conclusion:
       "Return only one JSON object, without commentary or a code fence. Use conclusion_summary (a non-empty string), conclusion_key_points (string[]) and open_disagreements (string[]). Each array item must be a plain string, never a nested object. Include response IDs inline in those strings. Use [] when there are no items.",
     report:
-      "Write a standalone Markdown report covering methods, evidence, implications, and uncertainty. Link each relevant agenda conclusion.",
+      "Write a standalone GitHub-Flavored Markdown report using standard heading hierarchy and GFM tables (without wrapping the entire report in a code fence or raw HTML) covering methods, evidence, implications, and uncertainty. Link each relevant agenda conclusion.",
     plan: planBase + planExtra,
   };
   return [

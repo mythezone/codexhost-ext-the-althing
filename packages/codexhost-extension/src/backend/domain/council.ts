@@ -14,7 +14,7 @@ import {
   type Card,
 } from "./models.ts";
 import { protocols } from "./protocols.ts";
-import { renderReport } from "./rendering.ts";
+import { htmlToMarkdown, renderReport } from "./rendering.ts";
 
 type Pins = {
   _progress: number | null;
@@ -275,8 +275,14 @@ export class Council {
       const r = row as Report & { set_as_primary?: boolean };
       r.report_type ??= r.agenda_id ? "agenda" : "final";
       r.format = r.html_content ? "html" : "markdown";
-      if (r.html_content) r.source_html = r.html_content;
-      r.html_content = renderReport(r, this.tree.title,this.reportLocale);
+      if (r.html_content) {
+        r.source_html = r.html_content;
+        if (!r.markdown_content?.trim()) {
+          const derived = htmlToMarkdown(r.html_content);
+          if (derived) r.markdown_content = derived;
+        }
+      }
+      r.html_content = renderReport(r, this.tree.title, this.reportLocale);
       if (r.set_as_primary && r.report_type !== "custom") {
         const owner = r.agenda_id ? this.get("agenda", r.agenda_id) : this.tree;
         if ("report_id" in owner) owner.report_id = r.id;
@@ -443,11 +449,16 @@ function characters(text: string) {
   while (pairs.test(text)) count--;
   return count;
 }
+function fullReport({ has_markdown, has_html, ...rest }: Report): Report {
+  return rest;
+}
 export function hydrate(t: StoredTopic, reportContent = false): Topic {
   return {
     ...publicProgress(t),
     ...counts(t),
-    reports: reportContent ? t.reports : t.reports.map(reportHead),
+    reports: reportContent
+      ? t.reports.map(fullReport)
+      : t.reports.map(reportHead),
     agendas: ordered(t.agendas).map((a) => ({
       ...publicProgress(a),
       sub_agendas: ordered(a.sub_agendas).map((s) => {
@@ -501,6 +512,56 @@ export function toCard(t: StoredTopic): Card {
     panelists,
     final_report_id,
   } = t;
+  const rawThreads =
+    host.panelist_threads &&
+    typeof host.panelist_threads === "object" &&
+    !Array.isArray(host.panelist_threads)
+      ? (host.panelist_threads as Record<string, unknown>)
+      : {};
+  const panelist_bindings: Record<
+    string,
+    { harnessId: string; threadId: string | null }
+  > = {};
+  for (const p of panelists) {
+    const entry = rawThreads[p.id];
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      const rec = entry as Record<string, unknown>;
+      const harnessId =
+        typeof rec.harnessId === "string" && rec.harnessId.trim()
+          ? rec.harnessId.trim()
+          : p.provider;
+      if (harnessId) {
+        panelist_bindings[p.id] = {
+          harnessId,
+          threadId:
+            typeof rec.threadId === "string" && rec.threadId.trim()
+              ? rec.threadId
+              : null,
+        };
+      }
+    } else if (p.provider) {
+      panelist_bindings[p.id] = { harnessId: p.provider, threadId: null };
+    }
+  }
+  for (const [pid, entry] of Object.entries(rawThreads)) {
+    if (Object.hasOwn(panelist_bindings, pid)) continue;
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec.harnessId === "string" && rec.harnessId.trim()) {
+        panelist_bindings[pid] = {
+          harnessId: rec.harnessId.trim(),
+          threadId:
+            typeof rec.threadId === "string" && rec.threadId.trim()
+              ? rec.threadId
+              : null,
+        };
+      }
+    }
+  }
+  const has_final_report = Boolean(
+    final_report_id || t.reports.some((r) => r.report_type === "final"),
+  );
+  const latest_report_title = t.reports.length ? t.reports.at(-1)!.title : null;
   return {
     id,
     title,
@@ -524,5 +585,8 @@ export function toCard(t: StoredTopic): Card {
           (r) => r?.status === "queued" || r?.status === "running",
         ).length
       : 0,
+    panelist_bindings,
+    has_final_report,
+    latest_report_title,
   };
 }

@@ -274,9 +274,20 @@ export function restoreArchive(
                   return run;
                 })
               : [];
+            const interjections = Array.isArray(host.interjections)
+              ? host.interjections.map((source) => {
+                  const item = { ...input(source) };
+                  if (typeof item.agendaId === "string" && item.agendaId)
+                    item.agendaId = ids.get(item.agendaId) ?? null;
+                  if (typeof item.subAgendaId === "string" && item.subAgendaId)
+                    item.subAgendaId = ids.get(item.subAgendaId) ?? null;
+                  return item;
+                })
+              : undefined;
             metadata.codexhost = {
               ...host,
               runs,
+              ...(interjections ? { interjections } : {}),
               panelist_threads: Object.fromEntries(
                 Object.entries(threads).map(([key, value]) => {
                   const cfg = input(value);

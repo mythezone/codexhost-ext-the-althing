@@ -113,13 +113,13 @@ Every method uses the `althing/` prefix. Resource fields use snake_case, while R
 
 | RPC family | Contract |
 | --- | --- |
-| `capabilities, codexhost/*` | Discover methods and host workspaces. `agents({ cwd?, refresh? })` returns readiness, collaboration defaults and model-specific thinking options. |
-| `topics/*` | Create, list, read, update or delete topics. `get({ topicId, summaryOnly: true })` omits long text. `body({ topicId, kind, resourceId })` fetches a contribution or dispatch body. |
+| `capabilities, codexhost/*` | Discover registered `methods[]` / `endpoints` and host workspaces. `agents({ cwd?, refresh? })` returns readiness, collaboration defaults and model-specific thinking options. |
+| `topics/*` | Create, list (`list` with optional `limit`/`offset`, or paginated `listPage`), read, update or delete topics. Cards include `panelist_bindings`, `has_final_report` and `latest_report_title`. `get({ topicId, summaryOnly: true })` omits long text; `body` and batch `bodies` fetch contribution or dispatch full text. |
 | `agendas/*, sub-agendas/*, dispatches/*, contributions/*` | Create agendas, sub-agendas and dispatches. Create contributions or edit their summaries and tags. Previously published full text is immutable. |
-| `council/*` | Smart-allocate seats (`recommend-panel`), one-shot launch (`convene`), toggle auto-dispatch (`set-auto-dispatch`), plan a topic, dispatch a round, synthesize, conclude an agenda or generate a report. List runs and cancel or retry by `runId`. |
-| `reports/*` | Publish a report or retrieve it separately with `topicId` and `reportId`. Reports and offline viewers accept a locale for the publication interface. |
+| `council/*` | Smart-allocate seats (`recommend-panel`, with natural-language harness mention matching), one-shot launch (`convene` / `mobile-convene`), chair interjections (`interject`), toggle auto-dispatch (`set-auto-dispatch`), plan a topic, dispatch a round, synthesize, conclude an agenda or generate a report. List live enriched `runs` and cancel or retry by `runId`. |
+| `reports/*` | Publish a report (preserving clean GFM `markdown_content` and exposing `has_markdown` / `has_html` hints on `reportHead`) or retrieve it separately with `topicId` and `reportId`. Reports and offline viewers accept a locale for the publication interface. |
 | `archives/*, exports/*` | Create and list archives. Import through `import-begin`, `import-chunk`, `import-commit`. Download numbered 512 KiB chunks for ZIP, standalone HTML or Markdown bundles. |
-| `operations/get, events/since, transfers/release` | Poll pending receipts by `operationId`. For large JSON results, assemble the base64 chunks as UTF-8 and release the transfer. Replay events from a cursor and refresh if the log was truncated. |
+| `operations/get, events/since, transfers/release` | Poll pending receipts by `operationId`. For large JSON results, assemble the base64 chunks as UTF-8 and release the transfer. Replay events from a cursor (including live `runs` progress snapshots) and refresh if the log was truncated. |
 
 <details>
 <summary>RPC examples, orchestration and storage</summary>
@@ -158,12 +158,12 @@ Here `invoke` denotes the shared RPC client method `rpc.call`, which handles bot
 
 | RPC family | Request and result |
 | --- | --- |
-| `topics` | `create({ data })`, `get({ topicId, summaryOnly? })`, `body({ topicId, kind, resourceId })`, `update({ topicId, patch })`, `delete({ topicId })`, and `list({ q?, status?, tag?, projectCwd? })`. Lists return cards. Topic trees include report metadata. |
+| `topics` | `create({ data })`, `get({ topicId, summaryOnly? })`, `body({ topicId, kind, resourceId })`, `bodies({ topicId, items })`, `update({ topicId, patch })`, `delete({ topicId })`, `list({ q?, status?, tag?, projectCwd?, limit?, offset? })`, and `listPage({ q?, status?, tag?, projectCwd?, limit?, offset? })`. Lists return cards with `panelist_bindings`, `has_final_report`, and `latest_report_title`. Topic trees include report metadata (`has_markdown`, `has_html`). |
 | `agendas`, `sub-agendas`, `dispatches`, `contributions` | Send `topicId` and `data` for creation. Sub-agendas take `agendaId`. Dispatches and contributions take `subAgendaId`. Updates take the resource ID and `patch`. |
-| `reports` | `publish({ topicId, data })` returns report metadata. `get({ topicId, reportId })` returns the complete publication. |
+| `reports` | `publish({ topicId, data })` returns report metadata (`has_markdown`, `has_html`) and derives clean GFM Markdown from semantic HTML reports. `get({ topicId, reportId })` returns the complete publication. |
 | `archives` | Create or list with `topicId`. Download a saved archive with `{ topicId, archiveId, chunkIndex }`. `import-begin({ totalBytes })` allocates an `uploadId`. Send `import-chunk({ uploadId, chunkIndex, base64 })` for each 512 KiB chunk, then `import-commit({ uploadId })`. A repeated commit returns the same restored `topicId`. Release the upload after receiving this result. |
 | `exports` | Start `download-chunk({ topicId, format, chunkIndex: 0 })`. Use the returned `downloadId` for subsequent chunks of that snapshot. Supported formats are `archive-zip`, `standalone-html`, and `markdown-bundle`. Release the download after assembly. |
-| `events/since` | `{ cursor, topicId? }` returns `{ cursor, events, activeRunCount, truncated }`. Advance using the returned cursor. Refresh cards or the topic tree if older events have expired. |
+| `events/since` | `{ cursor, topicId?, includeRuns?, locale? }` returns `{ cursor, events, activeRunCount, truncated, runs }`. Advance using the returned cursor and inspect live `runs` progress snapshots. Refresh cards or the topic tree if older events have expired. |
 | `codexhost` | `status`, `projects`, `threads`, `harnesses`, and `harness-inspect` provide Host inventory. Use `agents({ cwd?, refresh? })` for readiness, collaboration defaults and model-specific thinking choices. Inspect with `{ harnessId, cwd?, refresh? }`. Select the project from `projects` and an advertised model from the inspection catalog. |
 
 The reader requests `summaryOnly: true` on entry. Each sub-agenda carries its contribution summaries once. Dispatches reference them by `contribution_ids`. The empty `full_content` and `prompt_full` fields have matching Unicode character counts in `full_content_length` and `prompt_full_length`. Expanding a response or prompt fetches `{ text }` from `topics/body` with kind `contribution` or `dispatch`. Omitting `summaryOnly` returns the complete topic tree.

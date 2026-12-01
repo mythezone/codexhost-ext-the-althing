@@ -134,6 +134,65 @@ export function classifyDomain(
   return "general";
 }
 
+const agentAliasMap: Record<string, readonly string[]> = {
+  codex: ["codex"],
+  "claude-code": ["claude code", "claude-code", "claude"],
+  claude: ["claude", "claude code"],
+  grok: ["grok"],
+  antigravity: ["antigravity", "agy"],
+  gemini: ["gemini", "gemini cli"],
+  "gemini-cli": ["gemini cli", "gemini-cli", "gemini"],
+  cursor: ["cursor"],
+  opencode: ["opencode", "open code"],
+  kimi: ["kimi"],
+  copilot: ["copilot"],
+  qwen: ["qwen"],
+};
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function findAliasPosition(prompt: string, alias: string): number {
+  const clean = alias.trim();
+  if (!clean) return -1;
+  const rx = new RegExp(
+    `(?<![a-z0-9])${escapeRegExp(clean)}(?![a-z0-9])`,
+    "i",
+  );
+  const match = rx.exec(prompt);
+  return match ? match.index : -1;
+}
+
+/**
+ * Detect ready agents explicitly mentioned in natural-language / voice prompts
+ * (e.g. "拉 Codex、Claude 和 Grok 开个议事厅"), ordered by appearance.
+ */
+export function detectMentionedAgents(prompt: string, pool: Agent[]): Agent[] {
+  if (!prompt.trim() || !pool.length) return [];
+  const hits: { agent: Agent; pos: number }[] = [];
+  const seen = new Set<string>();
+  for (const agent of pool) {
+    if (seen.has(agent.id)) continue;
+    const aliases = new Set<string>([
+      agent.id,
+      agent.label,
+      ...(agentAliasMap[agent.id.toLowerCase()] ?? []),
+    ]);
+    let best = Infinity;
+    for (const alias of aliases) {
+      if (alias.length < 3) continue;
+      const idx = findAliasPosition(prompt, alias);
+      if (idx >= 0 && idx < best) best = idx;
+    }
+    if (best < Infinity) {
+      seen.add(agent.id);
+      hits.push({ agent, pos: best });
+    }
+  }
+  return hits.sort((a, b) => a.pos - b.pos).map((item) => item.agent);
+}
+
 export function recommendPanel(options: {
   prompt?: string;
   agents: Agent[];
@@ -154,11 +213,11 @@ export function recommendPanel(options: {
 
   const ready = options.agents.filter((a) => a.status === "ready");
   const collaborative = ready.filter((a) => a.configuredForDelegation);
-  const pool = collaborative.length
+  const basePool = collaborative.length
     ? [...collaborative, ...ready.filter((a) => !a.configuredForDelegation)]
     : ready;
 
-  if (!pool.length) {
+  if (!basePool.length) {
     return {
       workspace: options.workspace ?? "",
       workspaceLabel: options.workspaceLabel ?? "",
@@ -178,6 +237,12 @@ export function recommendPanel(options: {
     };
   }
 
+  const mentioned = detectMentionedAgents(rawPrompt, basePool);
+  const mentionedIds = new Set(mentioned.map((a) => a.id));
+  const pool = mentioned.length
+    ? [...mentioned, ...basePool.filter((a) => !mentionedIds.has(a.id))]
+    : basePool;
+
   const requestedCount = options.expertCount ?? hints.expertCount;
   const complex =
     rawPrompt.length >= 100 ||
@@ -187,6 +252,8 @@ export function recommendPanel(options: {
   let seatCount: number;
   if (requestedCount) {
     seatCount = Math.max(1, Math.min(6, requestedCount));
+  } else if (mentioned.length >= 2) {
+    seatCount = Math.min(6, mentioned.length);
   } else if (protocol === "rapid-panel") {
     seatCount = Math.min(3, pool.length);
   } else if (pool.length >= 4 && complex) {
