@@ -135,6 +135,17 @@ function App({
     let live = true;
     setConvening(true);
     setError("");
+    const autoMode =
+      settings.autoCouncilMode === "full_council" ||
+      settings.autoCouncilMode === "opening_only" ||
+      settings.autoCouncilMode === "off"
+        ? settings.autoCouncilMode
+        : undefined;
+    const excludedHarnesses =
+      typeof settings.excludedHarnesses === "string" &&
+      settings.excludedHarnesses.trim()
+        ? settings.excludedHarnesses.trim()
+        : undefined;
     void rpc
       .call<{ topic: Topic }>("council/convene", {
         prompt,
@@ -143,7 +154,10 @@ function App({
         ...(dest.conveneExpertCount
           ? { expertCount: dest.conveneExpertCount }
           : {}),
-        autoDispatch: settings.autoStartCouncil !== false,
+        autoDispatch:
+          settings.autoStartCouncil !== false && autoMode !== "off",
+        ...(autoMode ? { autoMode } : {}),
+        ...(excludedHarnesses ? { excludedHarnesses } : {}),
       })
       .then((res) => {
         if (!live || conveneSeq.current !== seq) return;
@@ -200,6 +214,8 @@ function App({
     dest.conveneExpertCount,
     settingsReady,
     settings.autoStartCouncil,
+    settings.autoCouncilMode,
+    settings.excludedHarnesses,
     rpc,
     cache,
     navigate,

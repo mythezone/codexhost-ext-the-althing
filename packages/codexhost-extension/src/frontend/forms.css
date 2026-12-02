@@ -63,6 +63,12 @@ legend {font-weight:750;padding-inline:5px}
 .althing-mode-actions .check {padding:2px 0;margin:0}
 .customize-drawer {margin-top:10px}
 .kickoff-card {border-left:5px solid var(--primary)}
+.failure-alert-card {border-left:5px solid var(--ink);background:color-mix(in srgb,var(--peach) 38%,var(--card))}
+.failure-alert-list {list-style:none;padding:0;margin:10px 0;display:grid;gap:8px}
+.failure-alert-item {display:flex;align-items:flex-start;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card)}
+.failure-alert-item > div:first-child {flex:1 1 240px;min-width:0}
+.failure-alert-item small {color:var(--muted)}
+.failure-alert-item p {margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .kickoff-steps {display:flex;flex-wrap:wrap;gap:6px 14px;list-style:none;padding:0;margin:10px 0;font-size:.88rem}
 .kickoff-steps li {display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:7px;background:var(--wash)}
 .kickoff-steps li[data-state="done"] {background:var(--done-fill);color:var(--blue-ink);font-weight:700}

@@ -283,10 +283,10 @@ export class Store {
     await this.recover();
   }
   async load(tid: string) {
-    // A typical council is 1–2 MiB. Use native parsing for these reads; large archives still stream.
+    // Large multi-round councils can exceed 4 MiB; parse up to 16 MiB natively and stream larger files.
     const tree: StoredTopic = parseJsonBytes(
       await this.read(topicPath(tid) + "/topic.json"),
-      4 * 1024 * 1024,
+      16 * 1024 * 1024,
     );
     if (tree.id !== tid) throw Error("Unknown topic");
     return tree;

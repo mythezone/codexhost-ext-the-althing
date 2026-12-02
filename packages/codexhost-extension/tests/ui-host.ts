@@ -366,6 +366,22 @@ export function mockUI() {
             }
             return true;
           }
+          case "council/waive-run": {
+            const entry = topics.get(p.topicId);
+            if (entry) {
+              entry.runs = entry.runs.map((r) =>
+                r.id === p.runId ? { ...r, waived: true } : r,
+              );
+              if (entry.topic.id === topic.id) runs = entry.runs;
+            } else {
+              runs = runs.map((r) =>
+                r.id === p.runId ? { ...r, waived: true } : r,
+              );
+            }
+            return true;
+          }
+          case "council/synthesize-sub-agenda":
+            return true;
           case "reports/get":
             return c.get("report", "report");
           case "archives/import-begin":

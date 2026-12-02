@@ -215,3 +215,91 @@ test("buffered JSON keeps Unicode boundaries and literal object keys", async () 
   assert.deepEqual(parseJsonBytes(jsonBytes(data)), data);
   assert.equal(jsonBytes(data).toString(), JSON.stringify(data));
 });
+
+test("P2-6: 5+ MiB multi-round topic loads cleanly, serves summaryOnly/chunked full topics, and archives without crashing", async (t) => {
+  const { engine } = await import("../src/backend/rpc.ts");
+  const { archiveZip, inspectArchiveZip, restoreArchive } = await import(
+    "../src/backend/domain/archives.ts"
+  );
+  const { hydrate } = await import("../src/backend/domain/council.ts");
+  const root = await temp(t),
+    store = await Store.open(root);
+  await store.transaction(null, (c) => c.create("topic", fixture));
+
+  // Build 20 large contributions (~280 KiB each => > 5.5 MiB topic.json on disk).
+  const bigBody = ("Large multi-round empirical analysis block. ".repeat(6500));
+  await store.transaction("study", (c) => {
+    for (let round = 1; round <= 5; round++) {
+      const d = c.create(
+        "dispatch",
+        {
+          id: `d-${round}`,
+          title: `Round ${round}`,
+          round_number: round,
+          round_type: round === 1 ? "opening" : "critique",
+          prompt_summary: `Round ${round} prompt`,
+          prompt_full: `Detailed prompt for round ${round}.`,
+          target_panelist_ids: ["p1", "p2"],
+        },
+        round <= 3 ? "s" : "s2",
+      );
+      for (const [idx, pid] of ["p1", "p2", "p1", "p2"].entries()) {
+        c.create(
+          "contribution",
+          {
+            id: `c-${round}-${idx}`,
+            dispatch_id: d.id,
+            panelist_id: pid,
+            round_number: round,
+            kind: round === 1 ? "analysis" : "critique",
+            summary: `Summary for round ${round} seat ${pid}`,
+            full_content: bigBody + ` [r=${round},i=${idx}]`,
+          },
+          round <= 3 ? "s" : "s2",
+        );
+      }
+    }
+  });
+
+  const rawStat = await stat(path.join(root, "topics/study/topic.json"));
+  assert.ok(
+    rawStat.size > 5 * 1024 * 1024,
+    `expected > 5 MiB topic.json, got ${rawStat.size}`,
+  );
+
+  // 1. Direct Store.load() handles 5+ MiB smoothly.
+  const loaded = await store.load("study");
+  assert.equal(
+    loaded.agendas[0].sub_agendas.reduce((n, s) => n + s.contributions.length, 0),
+    20,
+  );
+
+  // 2. RPC topics/get summaryOnly stays compact while full topics/get chunks cleanly.
+  const api = await engine(root, {});
+  t.after(() => api.dispose());
+  const summary = (await api.call("topics/get", {
+    topicId: "study",
+    summaryOnly: true,
+  })) as { agendas: { sub_agendas: { contributions: { full_content: string; full_content_length: number }[] }[] }[] };
+  assert.ok(Buffer.byteLength(JSON.stringify(summary)) < 100 * 1024);
+  assert.equal(summary.agendas[0].sub_agendas[0].contributions[0].full_content, "");
+  assert.ok(summary.agendas[0].sub_agendas[0].contributions[0].full_content_length > 250_000);
+
+  const chunked = (await api.call("topics/get", {
+    topicId: "study",
+    includeDispatchContributions: false,
+  })) as { downloadId?: string; encoding?: string; totalBytes?: number };
+  assert.equal(chunked.encoding, "json");
+  assert.ok(chunked.downloadId);
+  assert.ok((chunked.totalBytes ?? 0) > 5 * 1024 * 1024);
+  await api.call("transfers/release", { transferId: chunked.downloadId });
+
+  // 3. Full archive export + inspect + restore round-trips cleanly.
+  const zip = archiveZip(hydrate(await store.full(loaded), true));
+  const restoredId = await restoreArchive(store, inspectArchiveZip(zip, true));
+  const restored = await store.load(restoredId);
+  assert.equal(
+    restored.agendas[0].sub_agendas.reduce((n, s) => n + s.contributions.length, 0),
+    20,
+  );
+});

@@ -4,6 +4,7 @@ import path from "node:path";
 import type { CodexHostBridge } from "./codexhost-bridge.ts";
 import {
   modelEntry,
+  modelKey,
   thinkingLabel,
   type Agent,
   type AgentModel,
@@ -146,28 +147,62 @@ export async function agentDirectory(
         }
         return null;
       }
+      const thinkingOptionsScope =
+        catalog.thinkingOptionsScope === "activeModel"
+          ? ("activeModel" as const)
+          : catalog.thinkingOptionsScope === "harness"
+            ? ("harness" as const)
+            : undefined;
+      const dModel = advertised(d.model);
+      const nModel = advertised(n.model);
+      const catalogDefaultModel = advertised(catalog.defaultModel);
       const defaultModel =
-        [d.model, n.model, catalog.defaultModel, models[0]?.ref]
-          .map(advertised)
-          .find(Boolean) ?? null;
+        dModel ?? nModel ?? catalogDefaultModel ?? models[0]?.ref ?? null;
+      const defaultModelKey = modelKey(defaultModel);
       const supported = modelEntry(
         models,
         defaultModel,
       )?.supportedThinkingOptionIds;
+      const activeModelMismatch =
+        thinkingOptionsScope === "activeModel" &&
+        !supported &&
+        !!defaultModel &&
+        (!catalogDefaultModel ||
+          modelKey(catalogDefaultModel) !== defaultModelKey);
+      const thinkingAllowed = (value: string) => {
+        if (supported) return supported.includes(value);
+        if (activeModelMismatch) return false;
+        return (
+          !thinkingOptions.length ||
+          thinkingOptions.some((o) => o.id === value)
+        );
+      };
+      const dMatchesModel =
+        d.model === undefined ||
+        d.model === null ||
+        (!!dModel && modelKey(dModel) === defaultModelKey);
+      const nMatchesModel =
+        n.model !== undefined && n.model !== null
+          ? !!nModel && modelKey(nModel) === defaultModelKey
+          : !dModel;
+      const catalogMatchesModel =
+        thinkingOptionsScope !== "activeModel" ||
+        (!!catalogDefaultModel &&
+          modelKey(catalogDefaultModel) === defaultModelKey);
+      const thinkingCandidates: unknown[] = [];
+      if (dMatchesModel && d.thinkingOptionId !== undefined)
+        thinkingCandidates.push(d.thinkingOptionId);
+      if (nMatchesModel && n.thinkingOptionId !== undefined)
+        thinkingCandidates.push(n.thinkingOptionId);
+      if (
+        catalogMatchesModel &&
+        catalog.defaultThinkingOptionId !== undefined
+      )
+        thinkingCandidates.push(catalog.defaultThinkingOptionId);
       let defaultThinking = "";
-      for (const value of [
-        d.thinkingOptionId,
-        n.thinkingOptionId,
-        catalog.defaultThinkingOptionId,
-      ]) {
+      for (const value of thinkingCandidates) {
         if (value === null) break;
-        if (
-          typeof value === "string" &&
-          (supported
-            ? supported.includes(value)
-            : !thinkingOptions.length ||
-              thinkingOptions.some((o) => o.id === value))
-        ) {
+        if (typeof value === "string" && thinkingAllowed(value)) {
           defaultThinking = value;
           break;
         }
@@ -206,6 +241,8 @@ export async function agentDirectory(
         defaultThinkingLabel: thinkingLabel(defaultThinking, thinkingOptions),
         models,
         thinkingOptions,
+        ...(thinkingOptionsScope ? { thinkingOptionsScope } : {}),
+        catalogDefaultModel,
       });
     }
   }

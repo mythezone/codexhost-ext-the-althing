@@ -314,6 +314,16 @@ function Picker({
       {agent && agent.status !== "ready" && (
         <p role="alert">{agent.statusMessage || agent.status}</p>
       )}
+      {agent?.unhealthy && (
+        <p role="alert">
+          {l(
+            "Recent runtime failure (demoted from smart allocation): ",
+            "近期运行失败（已从智能选席降权）：",
+          )}
+          {agent.healthWarning ||
+            l("check harness status", "请检查执行器状态")}
+        </p>
+      )}
     </div>
   );
 }

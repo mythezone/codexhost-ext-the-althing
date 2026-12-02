@@ -197,3 +197,69 @@ test("roster changes atomically retain matching threads, reset changed assignmen
   );
   assert.equal(((await call("topics/get", {})) as any).panelists.length, 2);
 });
+
+test("P0-2: thinkingOptionsScope activeModel prevents cross-source model/thinking mismatch", async (t) => {
+  const host = await mockHost(t),
+    bridge = new CodexHostBridge({ dataDir: host.dataDir });
+  t.after(() => bridge.dispose());
+  host.options.inspections = {
+    codebuddy: {
+      status: "ready",
+      catalog: {
+        thinkingOptionsScope: "activeModel",
+        defaultModel: { id: "kimi-k3-2" },
+        defaultThinkingOptionId: "xhigh",
+        models: [
+          {
+            ref: { id: "kimi-k3-2" },
+            label: "Kimi K3.2",
+            supportedThinkingOptionIds: ["high", "xhigh"],
+          },
+          {
+            ref: { id: "kimi-k3.1-pro" },
+            label: "Kimi K3.1 Pro",
+          },
+        ],
+        thinkingOptions: [
+          { id: "high", label: "High" },
+          { id: "xhigh", label: "Extra High" },
+        ],
+      },
+    },
+  };
+  await writeFile(
+    path.join(host.root, "harness-preferences-v1.json"),
+    JSON.stringify({
+      scopes: {
+        external: {
+          delegation: {
+            byHarness: {
+              codebuddy: {
+                model: { id: "kimi-k3.1-pro" },
+              },
+            },
+          },
+          newThread: {
+            byHarness: {
+              codebuddy: {
+                model: { id: "kimi-k3-2" },
+                thinkingOptionId: "xhigh",
+              },
+            },
+          },
+        },
+      },
+    }),
+  );
+  const { agents } = await bridge.listAgents("/workspace", true);
+  const cb = agents.find((a) => a.id === "codebuddy")!;
+  assert.equal(cb.defaultModel?.id, "kimi-k3.1-pro");
+  assert.equal(cb.defaultThinking, "");
+  assert.equal(cb.defaultThinkingLabel, "Auto");
+  assert.equal(cb.thinkingOptionsScope, "activeModel");
+  assert.deepEqual(thinkingFor(cb, { id: "kimi-k3.1-pro" }), []);
+  assert.deepEqual(
+    thinkingFor(cb, { id: "kimi-k3-2" }).map((o) => o.id),
+    ["high", "xhigh"],
+  );
+});

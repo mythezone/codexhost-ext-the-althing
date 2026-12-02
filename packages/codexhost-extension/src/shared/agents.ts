@@ -18,6 +18,10 @@ export type Agent = {
   defaultThinkingLabel: string;
   models: CatalogModel[];
   thinkingOptions: { id: string; label: string }[];
+  thinkingOptionsScope?: "harness" | "activeModel";
+  catalogDefaultModel?: AgentModel | null;
+  unhealthy?: boolean;
+  healthWarning?: string;
 };
 export function modelKey(ref?: AgentModel | string | null) {
   return typeof ref === "string"
@@ -87,19 +91,27 @@ export function thinkingLabel(
   return label || id;
 }
 export function thinkingFor(agent: Agent, ref: AgentModel | null) {
+  const target = ref ?? agent.defaultModel;
   const ids = modelEntry(
     agent.models,
-    ref ?? agent.defaultModel,
+    target,
   )?.supportedThinkingOptionIds;
-  const options = ids
-    ? [...new Set(ids)].map((id) => ({
-        id,
-        label: thinkingLabel(id, agent.thinkingOptions),
-      }))
-    : agent.thinkingOptions;
+  if (ids) {
+    return [...new Set(ids)].map((id) => ({
+      id,
+      label: thinkingLabel(id, agent.thinkingOptions),
+    }));
+  }
+  if (
+    agent.thinkingOptionsScope === "activeModel" &&
+    target &&
+    (!agent.catalogDefaultModel ||
+      modelKey(target) !== modelKey(agent.catalogDefaultModel))
+  ) {
+    return [];
+  }
   const labels = new Set<string>();
-  if (ids) return options;
-  return options.filter((o) => {
+  return agent.thinkingOptions.filter((o) => {
     if (labels.has(o.label)) return false;
     labels.add(o.label);
     return true;

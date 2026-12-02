@@ -5,6 +5,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { CodexHostBridge } from "../src/backend/codexhost-bridge.ts";
 import { Orchestrator } from "../src/backend/orchestrator.ts";
 import { Store } from "../src/backend/storage.ts";
+import { HarnessHealthTracker } from "../src/backend/harness-health.ts";
+import { recommendPanel } from "../src/backend/smart-panel.ts";
+import type { Agent } from "../src/shared/agents.ts";
 import { fixture, until } from "./helpers.ts";
 import { mockHost } from "./mock-host.ts";
 import type { TestContext } from "node:test";
@@ -700,4 +703,415 @@ test("council links child expert and secondary moderator runs under council_thre
   const repStart = host.routes("delegate/start").at(-1)!.body;
   assert.equal(repStart.parentThreadId, mainThreadId);
   assert.equal(repStart.watch, false);
+});
+
+test("P0-2: HTTP 400 unsupported thought_level automatically downgrades to Auto and clears seat thinking", async (t) => {
+  const { host, store, o, wait } = await setup(t);
+  t.after(() => o.dispose());
+
+  await store.transaction("study", (c) => {
+    const meta = c.tree.metadata.codexhost as Record<string, unknown>;
+    meta.panelist_threads = {
+      p1: {
+        harnessId: "codebuddy",
+        model: { id: "kimi-k3.1-pro" },
+        thinking: "xhigh",
+        threadId: null,
+      },
+    };
+    c.emit("topic.updated", "study");
+  });
+
+  host.options.onDelegateStart = (body) => {
+    if (body.harness === "codebuddy" && body.thinkingOptionId === "xhigh") {
+      return {
+        status: 400,
+        body: {
+          error: {
+            message: "CodeBuddy: Unavailable CodeBuddy thought_level selection",
+          },
+        },
+      };
+    }
+  };
+
+  const { runs } = await o.dispatchRound("study", "s", {
+    target_panelist_ids: ["p1"],
+  });
+  const live = await until(
+    () => o.runs("study"),
+    (rs) => !!rs.find((r) => r.id === runs[0].id)?.threadId,
+  );
+  const run = live.find((r) => r.id === runs[0].id)!;
+  assert.equal(run.thinking, "");
+  assert.equal(run.downgradedThinking, true);
+
+  const starts = host.routes("delegate/start");
+  assert.equal(starts.length, 2);
+  assert.equal(starts[0].body.thinkingOptionId, "xhigh");
+  assert.equal(starts[1].body.thinkingOptionId, undefined);
+  assert.match(String(starts[1].body.requestId), /-nothink$/);
+
+  host.finish(run.threadId!, answer);
+  await wait(run.id, "completed");
+  const updated = await store.load("study");
+  const savedSeat = (
+    updated.metadata.codexhost as {
+      panelist_threads: Record<string, { thinking: string }>;
+    }
+  ).panelist_threads.p1;
+  assert.equal(savedSeat.thinking, "");
+});
+
+test("P0-3: retry reloads updated panelist_threads and synthesis supports allowFailedSlots & waiveRun", async (t) => {
+  const { host, store, o, wait } = await setup(t);
+  t.after(() => o.dispose());
+
+  const { runs } = await o.dispatchRound("study", "s", {});
+  const started = await until(
+    () => o.runs("study"),
+    (rs) => runs.every((run) => Boolean(rs.find((x) => x.id === run.id)?.threadId)),
+  );
+  const r1 = started.find((x) => x.panelistId === "p1")!;
+  const r2 = started.find((x) => x.panelistId === "p2")!;
+
+  // Fail p1, complete p2.
+  host.threads.get(r1.threadId!)!.status = "failed";
+  host.finish(r2.threadId!, answer);
+  await wait(r1.id, "failed");
+  await wait(r2.id, "completed");
+
+  // Default synthesis still blocks unresolved failed slots.
+  await assert.rejects(
+    o.moderate("synthesis", "study", { subAgendaId: "s" }),
+    /Outstanding/,
+  );
+
+  // Part 1: allowFailedSlots: true succeeds and forwards failed_slots to moderator.
+  const syn = await o.moderate("synthesis", "study", {
+    subAgendaId: "s",
+    allowFailedSlots: true,
+  });
+  const synStarted = await until(
+    () => o.runs("study"),
+    (rs) => Boolean(rs.find((x) => x.id === syn.id)?.threadId),
+  );
+  const synReq = host.routes("delegate/start").at(-1)!.body;
+  assert.match(String(synReq.task), /"failed_slots"/);
+  assert.match(String(synReq.task), /"p1"/);
+  host.finish(
+    synStarted.find((x) => x.id === syn.id)!.threadId!,
+    "Synthesis with 1 failed seat noted.",
+  );
+  await wait(syn.id, "completed");
+
+  // Part 2: Update p1 harness/model/thinking in panelist_threads and retry -> new run uses updated config!
+  await store.transaction("study", (c) => {
+    const meta = c.tree.metadata.codexhost as Record<string, unknown>;
+    meta.panelist_threads = {
+      ...(meta.panelist_threads as Record<string, unknown>),
+      p1: {
+        harnessId: "other",
+        model: { id: "model" },
+        thinking: "",
+        threadId: null,
+      },
+    };
+    c.patch("topic", "study", {
+      panelists: c.tree.panelists.map((p) =>
+        p.id === "p1" ? { ...p, provider: "other", reasoning_effort: "Auto" } : p,
+      ),
+    });
+  });
+  const beforeStarts = host.routes("delegate/start").length;
+  const retried = await o.retry("study", r1.id);
+  assert.equal(retried.harnessId, "other");
+  assert.equal(retried.thinking, "");
+  await until(() => host.routes("delegate/start").length > beforeStarts, Boolean, 5000);
+  const retryStart = host.routes("delegate/start").at(-1)!.body;
+  assert.equal(retryStart.harness, "other");
+  assert.equal(retryStart.thinkingOptionId, undefined);
+  const retryLive = await until(
+    () => o.runs("study"),
+    (rs) => Boolean(rs.find((x) => x.id === retried.id)?.threadId),
+  );
+  host.finish(retryLive.find((x) => x.id === retried.id)!.threadId!, answer);
+  await wait(retried.id, "completed");
+
+  // Part 3: waiveRun unblocks standard synthesis on s2 without allowFailedSlots.
+  const round2 = await o.dispatchRound("study", "s2", {});
+  const started2 = await until(
+    () => o.runs("study"),
+    (rs) =>
+      round2.runs.every((run) => Boolean(rs.find((x) => x.id === run.id)?.threadId)),
+  );
+  const s2p1 = started2.find((x) => x.id === round2.runs[0].id)!;
+  const s2p2 = started2.find((x) => x.id === round2.runs[1].id)!;
+  host.threads.get(s2p1.threadId!)!.status = "failed";
+  host.finish(s2p2.threadId!, answer);
+  await wait(s2p1.id, "failed");
+  await wait(s2p2.id, "completed");
+  await assert.rejects(
+    o.moderate("synthesis", "study", { subAgendaId: "s2" }),
+    /Outstanding/,
+  );
+  const waived = await o.waiveRun("study", s2p1.id);
+  assert.equal(waived.waived, true);
+  const syn2 = await o.moderate("synthesis", "study", { subAgendaId: "s2" });
+  const syn2Live = await until(
+    () => o.runs("study"),
+    (rs) => Boolean(rs.find((x) => x.id === syn2.id)?.threadId),
+  );
+  host.finish(
+    syn2Live.find((x) => x.id === syn2.id)!.threadId!,
+    "Waived seat synthesis complete.",
+  );
+  await wait(syn2.id, "completed");
+});
+
+test("P0-1: full_council mode auto-advances plan -> parallel roots -> critique -> synthesis -> agenda_conclusion -> final report", async (t) => {
+  const host = await mockHost(t);
+  const store = await Store.open(host.dataDir);
+  await store.transaction(null, (c) => {
+    c.create("topic", {
+      ...fixture,
+      id: "auto-council",
+      protocol_id: "council-standard",
+      status: "in_progress",
+      agendas: [],
+      metadata: {
+        codexhost: {
+          project_cwd: "/projects/study",
+          project_label: "Study",
+          auto_dispatch: true,
+          auto_mode: "full_council",
+          panelist_threads: {
+            p1: { harnessId: "codex", model: { id: "model" }, thinking: "" },
+            p2: { harnessId: "other", model: { id: "model" }, thinking: "" },
+          },
+          moderator_config: {
+            harnessId: "codex",
+            model: { id: "model" },
+            thinking: "",
+          },
+        },
+      },
+    });
+  });
+
+  const o = new Orchestrator(store, new CodexHostBridge(host), 30);
+  t.after(() => o.dispose());
+  await o.resume();
+
+  // Auto-respond to every delegated thread based on task prompt — zero manual intervention!
+  const responded = new Set<string>();
+  const responder = setInterval(() => {
+    for (const [tid, thread] of host.threads) {
+      if (thread.status !== "running") continue;
+      const key = `${tid}:${thread.turnId}`;
+      if (responded.has(key)) continue;
+      const startCall = host
+        .routes("delegate/start")
+        .find((_, idx) => `thr-${idx + 1}` === tid);
+      const task = String(startCall?.body.task ?? "");
+      responded.add(key);
+      if (task.includes("Its agendas field is a non-empty array")) {
+        host.finish(
+          tid,
+          JSON.stringify({
+            agendas: [
+              {
+                id: "ag-1",
+                title: "Agenda One",
+                sub_agendas: [
+                  { id: "sa-1-1", title: "Root A", depends_on: [] },
+                  { id: "sa-1-2", title: "Root B", depends_on: [] },
+                ],
+              },
+              {
+                id: "ag-2",
+                title: "Agenda Two",
+                sub_agendas: [
+                  {
+                    id: "sa-2-1",
+                    title: "Dependent C",
+                    depends_on: ["sa-1-1", "sa-1-2"],
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+      } else if (task.includes("Use conclusion_summary")) {
+        host.finish(
+          tid,
+          JSON.stringify({
+            conclusion_summary: "Agenda concluded cleanly.",
+            conclusion_key_points: ["Point 1"],
+            open_disagreements: [],
+          }),
+        );
+      } else if (task.includes("Write a standalone GitHub-Flavored Markdown report")) {
+        host.finish(
+          tid,
+          "# Final Council Report\n\n## Executive Summary\n\nAll agendas converged.\n\n## Key Findings\n\n- Consensus achieved across all 3 sub-agendas.",
+        );
+      } else if (task.includes("Synthesize the evidence, consensus")) {
+        host.finish(tid, "Sub-agenda synthesis consensus reached.");
+      } else {
+        host.finish(tid, answer);
+      }
+    }
+  }, 20);
+  t.after(() => clearInterval(responder));
+
+  await o.moderate("plan", "auto-council", { locale: "en" });
+
+  const doneTopic = await until(
+    () => store.load("auto-council"),
+    (topic) => topic.status === "completed",
+    12_000,
+  );
+
+  assert.equal(doneTopic.status, "completed");
+  assert.ok(doneTopic.final_report_id);
+  assert.equal(doneTopic.agendas.length, 2);
+  assert.ok(doneTopic.agendas.every((a) => a.status === "completed" && !!a.report_id));
+  const subs = doneTopic.agendas.flatMap((a) => a.sub_agendas);
+  assert.equal(subs.length, 3);
+  for (const sub of subs) {
+    assert.equal(sub.status, "completed", `${sub.id} should be completed`);
+    assert.deepEqual(
+      sub.dispatches.map((d) => d.round_type),
+      ["opening", "critique"],
+      `${sub.id} should auto-run opening -> critique`,
+    );
+    assert.equal(sub.contributions.length, 4);
+    assert.ok(sub.synthesis_summary);
+  }
+  assert.equal(doneTopic.reports.length, 3); // 2 agenda reports + 1 final report
+});
+
+test("P1-4: transient empty cold-start (totalTurns=0) auto-retries transparently and stagger spaces same-harness starts", async (t) => {
+  const host = await mockHost(t);
+  const store = await Store.open(host.dataDir);
+  await store.transaction(null, (c) =>
+    c.create("topic", {
+      ...fixture,
+      metadata: {
+        codexhost: {
+          project_cwd: "/projects/study",
+          panelist_threads: {
+            p1: { harnessId: "codex", model: { id: "model" }, thinking: "" },
+            p2: { harnessId: "codex", model: { id: "model" }, thinking: "" },
+          },
+        },
+      },
+    }),
+  );
+  const o = new Orchestrator(store, new CodexHostBridge(host), 30, {
+    emptyRetryDelayMs: 60,
+    harnessStaggerMs: 90,
+  });
+  t.after(() => o.dispose());
+  await o.resume();
+
+  const startTimes: number[] = [];
+  let p1Attempts = 0;
+  host.options.onDelegateStart = (body) => {
+    if (body.harness === "codex") startTimes.push(Date.now());
+  };
+
+  const { runs } = await o.dispatchRound("study", "s", {});
+  // Wait for first thread (p1), simulate Antigravity 3s empty completion (totalTurns: 0, turn: null)
+  const firstSeen = await until(
+    () => o.runs("study"),
+    (rs) => Boolean(rs.find((x) => x.id === runs[0].id)?.threadId),
+  );
+  const firstThreadId = firstSeen.find((x) => x.id === runs[0].id)!.threadId!;
+  p1Attempts++;
+  Object.assign(host.threads.get(firstThreadId)!, {
+    status: "completed",
+    output: "",
+    final: "",
+    totalTurns: 0,
+    noTurn: true,
+  });
+
+  // Wait for transparent retry on a NEW threadId without failing the run!
+  const retriedSeen = await until(
+    () => o.runs("study"),
+    (rs) => {
+      const r = rs.find((x) => x.id === runs[0].id);
+      return Boolean(r && r.threadId && r.threadId !== firstThreadId && r.emptyRetries === 1);
+    },
+    5000,
+  );
+  const r0 = retriedSeen.find((x) => x.id === runs[0].id)!;
+  const r1All = await until(
+    () => o.runs("study"),
+    (rs) => Boolean(rs.find((x) => x.id === runs[1].id)?.threadId),
+  );
+  const r1 = r1All.find((x) => x.id === runs[1].id)!;
+  assert.equal(p1Attempts, 1);
+  assert.notEqual(r0.status, "failed");
+
+  host.finish(r0.threadId!, answer);
+  host.finish(r1.threadId!, answer);
+  await until(
+    () => o.runs("study"),
+    (rs) => rs.every((x) => x.status === "completed"),
+  );
+  assert.equal((await store.load("study")).agendas[0].sub_agendas[0].contributions.length, 2);
+  // Both p1 and p2 share harness "codex", so stagger should space their starts.
+  assert.ok(startTimes.length >= 3);
+  assert.ok(startTimes[1] - startTimes[0] >= 65, `expected stagger >= 65ms, got ${startTimes[1] - startTimes[0]}ms`);
+});
+
+test("P1-5: HarnessHealthTracker persists cooldown on nativeFailure and smart-panel demotes/excludes failing harnesses", async (t) => {
+  const host = await mockHost(t);
+  const tracker = await HarnessHealthTracker.open(host.dataDir);
+  await tracker.recordFailure(
+    "codebuddy",
+    "External Turn failed (phase=execute, code=nativeFailure)",
+  );
+
+  // Reopen from disk to confirm persistence.
+  const reopened = await HarnessHealthTracker.open(host.dataDir);
+  const mk = (id: string): Agent => ({
+    id,
+    label: id,
+    section: "delegation",
+    configuredForDelegation: true,
+    status: "ready",
+    statusMessage: "",
+    defaultModel: { id: id + "-m" },
+    defaultThinking: "",
+    defaultThinkingLabel: "Auto",
+    models: [],
+    thinkingOptions: [],
+  });
+  const agents = reopened.annotate([
+    mk("codebuddy"),
+    mk("codex"),
+    mk("claude-code"),
+    mk("antigravity"),
+  ]);
+  assert.equal(agents[0].unhealthy, true);
+  assert.match(agents[0].healthWarning!, /nativeFailure/);
+
+  const rec = recommendPanel({
+    prompt: "Evaluate distributed sync engine across iOS, security, offline latency, and storage",
+    agents,
+    excludedHarnesses: ["antigravity"],
+    locale: "en",
+  });
+  assert.ok(
+    rec.panelists.every((p) => p.provider !== "codebuddy" && p.provider !== "antigravity"),
+    `expected unhealthy codebuddy and excluded antigravity to be skipped, got ${rec.panelists.map((p) => p.provider).join(",")}`,
+  );
+
+  // A successful run clears cooldown.
+  await reopened.recordSuccess("codebuddy");
+  assert.equal(reopened.unhealthyMap().size, 0);
 });

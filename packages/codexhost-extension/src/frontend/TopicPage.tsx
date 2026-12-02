@@ -90,7 +90,10 @@ export function TopicPage({
       s.contributions.some((c) => c.full_content_length) ||
       s.dispatches.some((d) => d.prompt_full_length)
     ) {
-      const full = await rpc.call<Topic>("topics/get", { topicId: t.id });
+      const full = await rpc.call<Topic>("topics/get", {
+        topicId: t.id,
+        includeDispatchContributions: false,
+      });
       printable = full.agendas
         .flatMap((a) => a.sub_agendas)
         .find((sub) => sub.id === s.id)!;
@@ -140,6 +143,7 @@ export function TopicPage({
   const planRun = [...runs].reverse().find((r) => r.kind === "plan");
   const planning =
     !!planRun && ["queued", "running"].includes(planRun.status);
+  const liveRuns = runs.filter((r) => ["queued", "running"].includes(r.status));
   const openingRuns = runs.filter(
     (r) => r.kind === "panelist" && r.roundNumber === 1,
   );
@@ -151,16 +155,53 @@ export function TopicPage({
   ).length;
   const hostMeta = (t.metadata.codexhost || {}) as {
     auto_dispatch?: boolean;
+    auto_mode?: "off" | "opening_only" | "full_council";
   };
-  const autoDispatchOn = Boolean(hostMeta.auto_dispatch);
-  const activeOpeningSubId =
-    openingRuns.find((r) => ["queued", "running"].includes(r.status))
-      ?.subAgendaId || openingRuns[0]?.subAgendaId;
+  const autoMode =
+    hostMeta.auto_mode ?? (hostMeta.auto_dispatch ? "full_council" : "off");
+  const autoDispatchOn = autoMode !== "off";
+  const unresolvedFailed = runs.filter(
+    (r) =>
+      r.status === "failed" &&
+      !r.waived &&
+      !runs.some((other) => other.retryOf === r.id) &&
+      !(
+        r.kind === "panelist" &&
+        runs.some(
+          (other) =>
+            other.dispatchId === r.dispatchId &&
+            other.panelistId === r.panelistId &&
+            other.status === "completed",
+        )
+      ),
+  );
+  const activeRun = liveRuns.find((r) => r.subAgendaId) ?? openingRuns[0];
+  const activeOpeningSubId = activeRun?.subAgendaId;
   const activeOpeningAgenda = activeOpeningSubId
     ? t.agendas.find((ag) =>
         ag.sub_agendas.some((sub) => sub.id === activeOpeningSubId),
       )
     : undefined;
+  const subLivePanelist = s
+    ? runs.some(
+        (r) =>
+          r.kind === "panelist" &&
+          r.subAgendaId === s.id &&
+          ["queued", "running"].includes(r.status),
+      )
+    : false;
+  const subHasFailedSlots = s
+    ? unresolvedFailed.some(
+        (r) => r.kind === "panelist" && r.subAgendaId === s.id,
+      )
+    : false;
+  const subTitleMap = useMemo(() => {
+    const map = new Map<string, { agendaId: string; title: string }>();
+    for (const ag of t.agendas)
+      for (const sub of ag.sub_agendas)
+        map.set(sub.id, { agendaId: ag.id, title: sub.title });
+    return map;
+  }, [t.agendas]);
   return (
     <main
       className="topic-body"
@@ -242,13 +283,111 @@ export function TopicPage({
       />
       {tab === "overview" && (
         <>
-          {(planning || openingLive) && (
+          {unresolvedFailed.length > 0 && t.status !== "archived" && (
+            <section className="panel failure-alert-card" role="alert">
+              <div className="card-heading">
+                <h2>
+                  {l(
+                    "Council run failed — action needed",
+                    "议会执行失败 — 需要处理",
+                  )}
+                </h2>
+                <span className="status failed">
+                  {unresolvedFailed.length} {l("failed", "项失败")}
+                </span>
+              </div>
+              <p className="small">
+                {liveRuns.length === 0
+                  ? l(
+                      "No active runs remain. Swap the failing expert or retry, or skip a failed panelist seat to continue synthesis.",
+                      "当前已无活跃子会话。可在「配置专家与角色」更换执行器后重试，或跳过失败专家席位继续推进综述。",
+                    )
+                  : l(
+                      "Some seats failed while other runs continue. You can swap & retry or skip failed seats.",
+                      "部分席位执行失败（其余席位仍在进行）。你可以更换专家重试，或跳过失败席位。",
+                    )}
+              </p>
+              <ul className="failure-alert-list">
+                {unresolvedFailed.map((r) => {
+                  const seatName =
+                    r.attribution?.panelist_name ||
+                    t.panelists.find((p) => p.id === r.panelistId)?.name ||
+                    t.moderator.name ||
+                    l("Moderator", "主持人");
+                  const subInfo = r.subAgendaId
+                    ? subTitleMap.get(r.subAgendaId)
+                    : undefined;
+                  return (
+                    <li className="failure-alert-item" key={r.id}>
+                      <div>
+                        <strong>{seatName}</strong>{" "}
+                        <small>
+                          {[r.harnessId, subInfo?.title]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </small>
+                        {r.error && <p className="small">{r.error}</p>}
+                      </div>
+                      <div className="tools">
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            call("council/retry-run", { runId: r.id })
+                          }
+                        >
+                          {l("Retry", "重试")}
+                        </button>
+                        {r.kind === "panelist" && (
+                          <button
+                            disabled={busy}
+                            onClick={() =>
+                              call("council/waive-run", { runId: r.id })
+                            }
+                          >
+                            {l("Skip seat & continue", "跳过该席并继续")}
+                          </button>
+                        )}
+                        {subInfo && (
+                          <button
+                            onClick={() => pick(subInfo.agendaId, r.subAgendaId!)}
+                          >
+                            {l("Inspect", "查看")}
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              <div className="tools">
+                <button className="primary" onClick={() => show("roles")}>
+                  {l("Swap / configure experts", "更换或配置专家")}
+                </button>
+                {!autoDispatchOn && t.status !== "completed" && (
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      call("council/set-auto-dispatch", {
+                        enabled: true,
+                        mode: "full_council",
+                      })
+                    }
+                  >
+                    {l("Resume auto-dispatch", "恢复自动推进")}
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+          {(planning || openingLive || (autoDispatchOn && liveRuns.length > 0)) && (
             <section className="panel kickoff-card" aria-live="polite">
               <div className="card-heading">
                 <h2>
                   {planning
                     ? l("Convening council…", "正在召开议会…")
-                    : l("Opening round in progress", "首轮讨论进行中")}
+                    : openingLive
+                      ? l("Opening round in progress", "首轮讨论进行中")
+                      : l("Council in progress", "议会推进中")}
                 </h2>
                 <Status value={planning ? "in_progress" : "dispatching"} />
               </div>
@@ -267,7 +406,11 @@ export function TopicPage({
                 </li>
                 <li
                   data-state={
-                    openingLive ? "active" : autoDispatchOn ? "pending" : "paused"
+                    openingLive || liveRuns.length > 0
+                      ? "active"
+                      : autoDispatchOn
+                        ? "pending"
+                        : "paused"
                   }
                 >
                   {openingLive
@@ -275,15 +418,25 @@ export function TopicPage({
                         "experts responding",
                         "位专家已回应",
                       )}`
-                    : autoDispatchOn
-                      ? l(
-                          "Opening round will start automatically",
-                          "规划完成后将自动派发首轮讨论",
-                        )
-                      : l(
-                          "Auto-dispatch paused",
-                          "已暂停自动派发首轮讨论",
-                        )}
+                    : liveRuns.length > 0 && !planning
+                      ? `${liveRuns.length} ${l(
+                          "active runs",
+                          "个子会话进行中",
+                        )}`
+                      : autoMode === "full_council"
+                        ? l(
+                            "Full council will auto-advance through final report",
+                            "规划完成后将全自动推进至终稿报告",
+                          )
+                        : autoDispatchOn
+                          ? l(
+                              "Opening round will start automatically",
+                              "规划完成后将自动派发首轮讨论",
+                            )
+                          : l(
+                              "Auto-dispatch paused",
+                              "已暂停自动推进",
+                            )}
                 </li>
               </ol>
               {t.panelists.length > 0 && (
@@ -300,7 +453,7 @@ export function TopicPage({
                 <p className="small">{planRun.progressText}</p>
               )}
               <div className="tools">
-                {openingLive && activeOpeningAgenda && activeOpeningSubId && (
+                {!planning && activeOpeningAgenda && activeOpeningSubId && (
                   <button
                     className="primary"
                     onClick={() =>
@@ -310,18 +463,19 @@ export function TopicPage({
                     {l("Follow live discussion", "前往实时讨论")}
                   </button>
                 )}
-                {planning && (
+                {(planning || liveRuns.length > 0) && (
                   <button
                     disabled={busy}
                     onClick={() =>
                       call("council/set-auto-dispatch", {
                         enabled: !autoDispatchOn,
+                        ...(autoDispatchOn ? {} : { mode: "full_council" }),
                       })
                     }
                   >
                     {autoDispatchOn
-                      ? l("Pause auto-dispatch", "暂停自动派发")
-                      : l("Resume auto-dispatch", "恢复自动派发")}
+                      ? l("Pause auto-dispatch", "暂停自动推进")
+                      : l("Resume auto-dispatch", "恢复自动推进")}
                   </button>
                 )}
                 {planning && planRun?.threadId && surface.openThread && (
@@ -440,6 +594,22 @@ export function TopicPage({
               >
                 {l("Synthesize", "主持人综述")}
               </button>
+              {subHasFailedSlots && !subLivePanelist && (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    call("council/synthesize-sub-agenda", {
+                      subAgendaId: s.id,
+                      allowFailedSlots: true,
+                    })
+                  }
+                >
+                  {l(
+                    "Synthesize (skip failed seats)",
+                    "忽略失败席位并综述",
+                  )}
+                </button>
+              )}
               <button onClick={() => show("update")}>
                 {l("Update sub-agenda", "更新子议题")}
               </button>

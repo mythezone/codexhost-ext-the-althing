@@ -59,7 +59,7 @@ export function Wizard({
     [chair, setChair] = useState<Choice | null>(null),
     [askModerator, setAskModerator] = useState(true),
     [autoDispatch, setAutoDispatch] = useState(
-      settings.autoStartCouncil !== false,
+      settings.autoStartCouncil !== false && settings.autoCouncilMode !== "off",
     ),
     [questions, setQuestions] = useState(""),
     [agendas, plan] = useState<DraftAgenda[]>([]),
@@ -84,6 +84,10 @@ export function Wizard({
               ? { protocol: protocol as CouncilProtocolId }
               : {}),
             ...(initialExpertCount ? { expertCount: initialExpertCount } : {}),
+            ...(typeof settings.excludedHarnesses === "string" &&
+            settings.excludedHarnesses.trim()
+              ? { excludedHarnesses: settings.excludedHarnesses.trim() }
+              : {}),
           },
           ctrl.signal,
         )
@@ -117,6 +121,7 @@ export function Wizard({
     touchedProtocol,
     touchedRoster,
     initialExpertCount,
+    settings.excludedHarnesses,
     loadedOnce,
   ]);
 
@@ -180,6 +185,16 @@ export function Wizard({
           ? { expertCount: initialExpertCount }
           : {}),
         autoDispatch: shouldPlan && autoDispatch,
+        ...(shouldPlan &&
+        autoDispatch &&
+        (settings.autoCouncilMode === "full_council" ||
+          settings.autoCouncilMode === "opening_only")
+          ? { autoMode: settings.autoCouncilMode }
+          : {}),
+        ...(typeof settings.excludedHarnesses === "string" &&
+        settings.excludedHarnesses.trim()
+          ? { excludedHarnesses: settings.excludedHarnesses.trim() }
+          : {}),
         planWithAi: shouldPlan,
         ...(questions.trim() ? { planningPrompt: questions.trim() } : {}),
         ...(selected

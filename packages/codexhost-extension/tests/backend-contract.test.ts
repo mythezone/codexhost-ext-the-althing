@@ -304,6 +304,8 @@ test("built entry registers and exercises every RPC, including delegation, archi
       () => call("council/runs", p),
       (rs) => rs[0].status === "cancelled",
     );
+    const waived = await call("council/waive-run", { ...p, runId });
+    assert.equal(waived.waived, true);
     await call("council/retry-run", { ...p, runId });
     await call("council/synthesize-sub-agenda", { ...p, subAgendaId: "s2" });
     await call("council/conclude-agenda", { ...p, agendaId: "a" });

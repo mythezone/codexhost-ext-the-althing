@@ -44,6 +44,7 @@ export function Runs({ topic, sub }: { topic: Topic; sub?: SubAgenda }) {
           </div>
           <span className={"status " + r.status}>
             {l(r.status, translate[r.status])}
+            {r.waived ? " · " + l("skipped", "已跳过") : ""}
           </span>
           <p>{r.error || r.progressText}</p>
           <div className="tools">
@@ -82,6 +83,30 @@ export function Runs({ topic, sub }: { topic: Topic; sub?: SubAgenda }) {
                   : l("Retry", "重试")}
               </button>
             )}
+            {r.kind === "panelist" &&
+              ["failed", "cancelled"].includes(r.status) &&
+              !r.waived &&
+              !runs.some((next) => next.retryOf === r.id) &&
+              !runs.some(
+                (other) =>
+                  other.dispatchId === r.dispatchId &&
+                  other.panelistId === r.panelistId &&
+                  other.status === "completed",
+              ) && (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    void perform(() =>
+                      rpc.call("council/waive-run", {
+                        topicId: topic.id,
+                        runId: r.id,
+                      }),
+                    )
+                  }
+                >
+                  {l("Skip & continue", "跳过并继续")}
+                </button>
+              )}
           </div>
         </div>
       ))}

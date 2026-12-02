@@ -712,3 +712,101 @@ test("instant convene gracefully falls back to Althing Mode with member config w
     dispose();
   }
 });
+
+test("P1-5 & P0-3 UI: Overview shows persistent failure alert with Retry, Skip seat & continue, and sub-agenda skip-failed synthesis", async (t) => {
+  dom(t);
+  const h = mockUI(),
+    root = document.createElement("div");
+  document.body.append(root);
+  const failedRun = {
+    id: "fail-1",
+    kind: "panelist" as const,
+    topicId: "study",
+    agendaId: "a",
+    subAgendaId: "s",
+    dispatchId: "d1",
+    panelistId: "p1",
+    attribution: {
+      panelist_name: "CodeBuddy",
+      role: "Reviewer",
+      provider: "codebuddy",
+      model: "kimi-k3.1-pro",
+      reasoning_effort: "Extra High",
+      subscription: "",
+    },
+    threadId: null,
+    harnessId: "codebuddy",
+    model: { id: "kimi-k3.1-pro" },
+    thinking: "xhigh",
+    roundNumber: 1,
+    roundType: "opening",
+    status: "failed" as const,
+    startedAt: "now",
+    updatedAt: "now",
+    error: "CodexHost HTTP 400 — CodeBuddy: Unavailable CodeBuddy thought_level selection",
+  };
+  let currentRuns = [failedRun];
+  const normal = h.api.backend.invoke.bind(h.api.backend);
+  const api = {
+    ...h.api,
+    backend: {
+      invoke: async (name: string, p: any) => {
+        if (name === "althing/council/runs") return currentRuns;
+        if (name === "althing/council/waive-run") {
+          h.calls.push({ method: "council/waive-run", p });
+          currentRuns = currentRuns.map((r) =>
+            r.id === p.runId ? { ...r, waived: true } : r,
+          );
+          return currentRuns[0];
+        }
+        return normal(name, p);
+      },
+    },
+  };
+  const dispose = await mount(root, api);
+  try {
+    const ui = await eventually(() => query(root));
+    fireEvent.click(
+      await eventually(
+        () => ui.getAllByRole("button", { name: "Enter council" })[0],
+      ),
+    );
+    const alert = await eventually(() => ui.getByRole("alert"));
+    assert.match(alert.textContent || "", /Council run failed/);
+    assert.match(alert.textContent || "", /Unavailable CodeBuddy thought_level selection/);
+    const alertScope = within(alert);
+    assert.ok(alertScope.getByRole("button", { name: "Swap / configure experts" }));
+    assert.ok(alertScope.getByRole("button", { name: "Retry" }));
+
+    // Open sub-agenda tab and verify "Synthesize (skip failed seats)" sends allowFailedSlots: true
+    fireEvent.click(alertScope.getByRole("button", { name: "Inspect" }));
+    fireEvent.click(
+      await eventually(() =>
+        ui.getByRole("button", { name: "Synthesize (skip failed seats)" }),
+      ),
+    );
+    await eventually(() =>
+      h.calls.some(
+        (x) =>
+          x.method === "council/synthesize-sub-agenda" &&
+          x.p.subAgendaId === "s" &&
+          x.p.allowFailedSlots === true,
+      ),
+    );
+
+    // Go back to Overview and click "Skip seat & continue" -> calls council/waive-run
+    fireEvent.click(ui.getByRole("button", { name: "Overview" }));
+    const alertAgain = await eventually(() => ui.getByRole("alert"));
+    fireEvent.click(
+      within(alertAgain).getByRole("button", { name: "Skip seat & continue" }),
+    );
+    await eventually(() =>
+      h.calls.some(
+        (x) => x.method === "council/waive-run" && x.p.runId === "fail-1",
+      ),
+    );
+    await eventually(() => !ui.queryByRole("alert"));
+  } finally {
+    dispose();
+  }
+});

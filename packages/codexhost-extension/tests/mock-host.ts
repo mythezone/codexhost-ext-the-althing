@@ -14,6 +14,8 @@ type Thread = {
   output: string;
   final: string;
   progress: string;
+  totalTurns?: number;
+  noTurn?: boolean;
 };
 export async function mockHost(t: TestContext) {
   const previousDataDir = process.env.CODEXHOST_DATA_DIR;
@@ -31,6 +33,12 @@ export async function mockHost(t: TestContext) {
     emptyProjects: false,
     threadCwds: [] as string[],
     defaultWorkspace: "",
+    onDelegateStart: null as
+      | ((body: Record<string, unknown>, threadId: string) => {
+          status?: number;
+          body?: unknown;
+        } | void)
+      | null,
   };
   const token = () => "chc_" + randomBytes(32).toString("base64url");
   let bearer = token(),
@@ -104,6 +112,12 @@ export async function mockHost(t: TestContext) {
       case "/v1/delegate/start": {
         const tid = "thr-" + ++next,
           turnId = tid + "-1";
+        if (options.onDelegateStart) {
+          const custom = options.onDelegateStart(body, tid);
+          if (custom && custom.status && custom.status >= 400) {
+            return send(custom.body ?? { error: { message: "Error" } }, custom.status);
+          }
+        }
         threads.set(tid, {
           threadId: tid,
           parentThreadId:
@@ -141,10 +155,14 @@ export async function mockHost(t: TestContext) {
       case "/v1/thread/read": {
         reads++;
         if (!thread) return send({ error: { message: "Unknown thread" } }, 404);
+        const totalTurns = thread.totalTurns ?? 1;
         const base = {
           threadId: thread.threadId,
           harnessId: "codex",
-          turn: { turnId: thread.turnId, status: thread.status },
+          totalTurns,
+          turn: thread.noTurn
+            ? null
+            : { turnId: thread.turnId, status: thread.status },
           status: thread.status,
           progress: [{ id: "p", turnId: thread.turnId, text: thread.progress }],
           result: {
@@ -156,29 +174,32 @@ export async function mockHost(t: TestContext) {
         if (body.view !== "messages") return send(base);
         return send({
           ...base,
-          totalTurns: 1,
-          from: 1,
-          to: 1,
-          turns: [
-            {
-              turnNumber: 1,
-              turnId: thread.turnId,
-              status: thread.status,
-              messages: [
-                { id: "user", role: "user", text: "Question" },
-                ...(thread.final
-                  ? [
-                      {
-                        id: "final",
-                        role: "agent",
-                        phase: "final",
-                        text: thread.final,
-                      },
-                    ]
-                  : []),
-              ],
-            },
-          ],
+          totalTurns,
+          from: totalTurns > 0 ? 1 : 0,
+          to: totalTurns,
+          turns:
+            totalTurns === 0
+              ? []
+              : [
+                  {
+                    turnNumber: 1,
+                    turnId: thread.turnId,
+                    status: thread.status,
+                    messages: [
+                      { id: "user", role: "user", text: "Question" },
+                      ...(thread.final
+                        ? [
+                            {
+                              id: "final",
+                              role: "agent",
+                              phase: "final",
+                              text: thread.final,
+                            },
+                          ]
+                        : []),
+                    ],
+                  },
+                ],
         });
       }
       case "/v1/thread/send": {

@@ -452,7 +452,11 @@ function characters(text: string) {
 function fullReport({ has_markdown, has_html, ...rest }: Report): Report {
   return rest;
 }
-export function hydrate(t: StoredTopic, reportContent = false): Topic {
+export function hydrate(
+  t: StoredTopic,
+  reportContent = false,
+  embedDispatchContributions = true,
+): Topic {
   return {
     ...publicProgress(t),
     ...counts(t),
@@ -462,12 +466,14 @@ export function hydrate(t: StoredTopic, reportContent = false): Topic {
     agendas: ordered(t.agendas).map((a) => ({
       ...publicProgress(a),
       sub_agendas: ordered(a.sub_agendas).map((s) => {
-        const replies = Map.groupBy(s.contributions, (c) => c.dispatch_id);
+        const replies = embedDispatchContributions
+          ? Map.groupBy(s.contributions, (c) => c.dispatch_id)
+          : null;
         return {
           ...publicProgress(s),
           dispatches: s.dispatches.map((d) => ({
             ...d,
-            contributions: replies.get(d.id) ?? [],
+            contributions: replies ? (replies.get(d.id) ?? []) : [],
           })),
         };
       }),
@@ -475,25 +481,35 @@ export function hydrate(t: StoredTopic, reportContent = false): Topic {
   };
 }
 export function topicSummary(t: StoredTopic) {
-  const full = hydrate(t);
   return {
-    ...full,
-    agendas: full.agendas.map((a) => ({
-      ...a,
-      sub_agendas: a.sub_agendas.map((s) => ({
-        ...s,
-        contributions: s.contributions.map((c) => ({
-          ...c,
-          full_content: "",
-          full_content_length: characters(c.full_content),
-        })),
-        dispatches: s.dispatches.map(({ contributions, ...d }) => ({
-          ...d,
-          prompt_full: "",
-          prompt_full_length: characters(d.prompt_full),
-          contribution_ids: contributions.map((c) => c.id),
-        })),
-      })),
+    ...publicProgress(t),
+    ...counts(t),
+    reports: t.reports.map(reportHead),
+    agendas: ordered(t.agendas).map((a) => ({
+      ...publicProgress(a),
+      sub_agendas: ordered(a.sub_agendas).map((s) => {
+        const replyIds = new Map<string, string[]>();
+        for (const c of s.contributions) {
+          if (!c.dispatch_id) continue;
+          const list = replyIds.get(c.dispatch_id);
+          if (list) list.push(c.id);
+          else replyIds.set(c.dispatch_id, [c.id]);
+        }
+        return {
+          ...publicProgress(s),
+          contributions: s.contributions.map((c) => ({
+            ...c,
+            full_content: "",
+            full_content_length: characters(c.full_content),
+          })),
+          dispatches: s.dispatches.map((d) => ({
+            ...d,
+            prompt_full: "",
+            prompt_full_length: characters(d.prompt_full),
+            contribution_ids: replyIds.get(d.id) ?? [],
+          })),
+        };
+      }),
     })),
   };
 }

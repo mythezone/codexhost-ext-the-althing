@@ -202,6 +202,8 @@ export function recommendPanel(options: {
   defaultProtocol?: CouncilProtocolId;
   expertCount?: number;
   locale?: Locale;
+  excludedHarnesses?: Iterable<string>;
+  unhealthyHarnesses?: ReadonlySet<string> | ReadonlyMap<string, unknown>;
 }): PanelRecommendation {
   const locale = options.locale ?? "en";
   const rawPrompt = (options.prompt ?? "").trim();
@@ -211,13 +213,32 @@ export function recommendPanel(options: {
   const protocol = options.protocol ?? hints.protocol;
   const domain = classifyDomain(rawPrompt, protocol);
 
-  const ready = options.agents.filter((a) => a.status === "ready");
-  const collaborative = ready.filter((a) => a.configuredForDelegation);
-  const basePool = collaborative.length
-    ? [...collaborative, ...ready.filter((a) => !a.configuredForDelegation)]
-    : ready;
+  const excluded = new Set<string>();
+  if (options.excludedHarnesses) {
+    for (const item of options.excludedHarnesses) {
+      const normalized = item.trim().toLowerCase();
+      if (normalized) excluded.add(normalized);
+    }
+  }
+  const isUnhealthy = (a: Agent) =>
+    Boolean(a.unhealthy) ||
+    Boolean(options.unhealthyHarnesses?.has(a.id.toLowerCase()));
 
-  if (!basePool.length) {
+  const ready = options.agents.filter(
+    (a) => a.status === "ready" && !excluded.has(a.id.toLowerCase()),
+  );
+  const rankPool = (items: Agent[]) => {
+    const collaborative = items.filter((a) => a.configuredForDelegation);
+    return collaborative.length
+      ? [...collaborative, ...items.filter((a) => !a.configuredForDelegation)]
+      : items;
+  };
+  const healthyPool = rankPool(ready.filter((a) => !isUnhealthy(a)));
+  const degradedPool = rankPool(ready.filter((a) => isUnhealthy(a)));
+  const allReadyPool = [...healthyPool, ...degradedPool];
+  const basePool = healthyPool.length ? healthyPool : degradedPool;
+
+  if (!allReadyPool.length) {
     return {
       workspace: options.workspace ?? "",
       workspaceLabel: options.workspaceLabel ?? "",
@@ -237,7 +258,7 @@ export function recommendPanel(options: {
     };
   }
 
-  const mentioned = detectMentionedAgents(rawPrompt, basePool);
+  const mentioned = detectMentionedAgents(rawPrompt, allReadyPool);
   const mentionedIds = new Set(mentioned.map((a) => a.id));
   const pool = mentioned.length
     ? [...mentioned, ...basePool.filter((a) => !mentionedIds.has(a.id))]

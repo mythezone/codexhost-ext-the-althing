@@ -12,7 +12,11 @@ import { z } from "zod";
 import { jsonBytes } from "./json-bytes.ts";
 import { Store, resolveDataDir, archivePath } from "./storage.ts";
 import { CodexHostBridge, modelRef } from "./codexhost-bridge.ts";
-import { Orchestrator } from "./orchestrator.ts";
+import { Orchestrator, type AutoMode } from "./orchestrator.ts";
+import {
+  HarnessHealthTracker,
+  parseExcludedHarnesses,
+} from "./harness-health.ts";
 import { Council, hydrate, topicSummary, input } from "./domain/council.ts";
 import {
   id,
@@ -79,6 +83,7 @@ const handlers = [
   "council/set-auto-dispatch",
   "council/cancel-run",
   "council/retry-run",
+  "council/waive-run",
   "council/runs",
   "transfers/release",
 ] as const;
@@ -93,6 +98,7 @@ const configs = z
     threadId: z.string().nullable().optional(),
   })
   .strict();
+const autoModeSchema = z.enum(["off", "opening_only", "full_council"]);
 const hostConfig = z
   .object({
     project_cwd: z.string().optional(),
@@ -104,6 +110,7 @@ const hostConfig = z
       .nullable()
       .optional(),
     auto_dispatch: z.boolean().optional(),
+    auto_mode: autoModeSchema.optional(),
     auto_assign_roles: z.boolean().optional(),
   })
   .strict();
@@ -159,9 +166,39 @@ export async function engine(
   settings: Record<string, unknown>,
 ) {
   const store = await Store.open(resolveDataDir({ dataDir }, settings)),
-    bridge = new CodexHostBridge({ dataDir }, settings);
-  const council = new Orchestrator(store, bridge);
+    bridge = new CodexHostBridge({ dataDir }, settings),
+    health = await HarnessHealthTracker.open(store.root);
+  const council = new Orchestrator(store, bridge, 2500, { health });
   await council.resume();
+  function resolveAutoMode(
+    requestedMode?: AutoMode | null,
+    requestedAutoDispatch?: boolean | null,
+  ): AutoMode {
+    if (
+      requestedMode === "off" ||
+      requestedMode === "opening_only" ||
+      requestedMode === "full_council"
+    )
+      return requestedMode;
+    if (requestedAutoDispatch === false) return "off";
+    const settingMode = settings.autoCouncilMode;
+    if (
+      settingMode === "off" ||
+      settingMode === "opening_only" ||
+      settingMode === "full_council"
+    ) {
+      if (requestedAutoDispatch === true && settingMode === "off")
+        return "full_council";
+      return settingMode;
+    }
+    if (requestedAutoDispatch === true) return "full_council";
+    return settings.autoStartCouncil === false ? "off" : "full_council";
+  }
+  function resolveExcluded(extra?: unknown): Set<string> {
+    const merged = parseExcludedHarnesses(settings.excludedHarnesses);
+    for (const item of parseExcludedHarnesses(extra)) merged.add(item);
+    return merged;
+  }
   async function invoke(method: string, params: unknown): Promise<unknown> {
     const p = input(params ?? {}),
       tid = () => id.parse(p.topicId),
@@ -202,7 +239,8 @@ export async function engine(
           })
           .strict()
           .parse(p);
-        return bridge.listAgents(cwd, refresh);
+        const res = await bridge.listAgents(cwd, refresh);
+        return { agents: health.annotate(res.agents) };
       }
       case "codexhost/harnesses":
         return bridge.listHarnesses();
@@ -265,8 +303,14 @@ export async function engine(
       case "topics/get":
         return store.serial(async () => {
           const summaryOnly = z.boolean().optional().parse(p.summaryOnly);
+          const includeDispatchContributions = z
+            .boolean()
+            .optional()
+            .parse(p.includeDispatchContributions);
           const tree = await store.load(tid());
-          return summaryOnly ? topicSummary(tree) : hydrate(tree);
+          return summaryOnly
+            ? topicSummary(tree)
+            : hydrate(tree, false, includeDispatchContributions !== false);
         });
       case "topics/body": {
         const kind = z.enum(["contribution", "dispatch"]).parse(p.kind);
@@ -448,6 +492,9 @@ export async function engine(
               .enum(["council-standard", "adversarial-debate", "rapid-panel"])
               .optional(),
             expertCount: z.number().int().min(1).max(6).optional(),
+            excludedHarnesses: z
+              .union([z.string(), z.array(z.string())])
+              .optional(),
             locale: z.string().optional(),
           })
           .strict()
@@ -474,7 +521,7 @@ export async function engine(
         }
         const agents = await bridge
           .listAgents(workspace || undefined)
-          .then((r) => r.agents)
+          .then((r) => health.annotate(r.agents))
           .catch(() => []);
         const defaultProtocol = (
           ["council-standard", "adversarial-debate", "rapid-panel"].includes(
@@ -491,6 +538,8 @@ export async function engine(
           protocol: req.protocol,
           defaultProtocol,
           expertCount: req.expertCount,
+          excludedHarnesses: resolveExcluded(req.excludedHarnesses),
+          unhealthyHarnesses: health.unhealthyMap(),
           locale,
         });
       }
@@ -508,6 +557,10 @@ export async function engine(
               .optional(),
             expertCount: z.number().int().min(1).max(6).optional(),
             autoDispatch: z.boolean().optional(),
+            autoMode: autoModeSchema.optional(),
+            excludedHarnesses: z
+              .union([z.string(), z.array(z.string())])
+              .optional(),
             planWithAi: z.boolean().optional(),
             planningPrompt: z.string().optional(),
             locale: z.string().optional(),
@@ -572,12 +625,14 @@ export async function engine(
           const { agents } = await bridge.listAgents(workspace || undefined);
           recommendation = recommendPanel({
             prompt: promptText || title,
-            agents,
+            agents: health.annotate(agents),
             workspace,
             workspaceLabel,
             protocol: req.protocol,
             defaultProtocol,
             expertCount: req.expertCount,
+            excludedHarnesses: resolveExcluded(req.excludedHarnesses),
+            unhealthyHarnesses: health.unhealthyMap(),
             locale,
           });
           if (!recommendation.readyCount) {
@@ -589,9 +644,10 @@ export async function engine(
 
         const protocol =
           req.protocol ?? recommendation?.protocol ?? defaultProtocol;
-        const shouldAutoDispatch =
-          shouldPlan &&
-          (req.autoDispatch ?? settings.autoStartCouncil !== false);
+        const autoMode: AutoMode = shouldPlan
+          ? resolveAutoMode(req.autoMode, req.autoDispatch)
+          : "off";
+        const shouldAutoDispatch = autoMode !== "off";
         const shouldRefineRoles = shouldPlan && !customPanel;
 
         const hostMeta = {
@@ -599,6 +655,7 @@ export async function engine(
           project_label: workspaceLabel,
           ...(customPanel ? (req.host ?? {}) : (recommendation?.host ?? {})),
           auto_dispatch: shouldAutoDispatch,
+          auto_mode: autoMode,
           auto_assign_roles: shouldRefineRoles,
         };
 
@@ -646,6 +703,7 @@ export async function engine(
               .nullish(),
             autoRecommendPanel: z.boolean().nullish(),
             autoStart: z.boolean().nullish(),
+            autoMode: autoModeSchema.nullish(),
             expertCount: z.number().int().min(1).max(6).nullish(),
             locale: z.string().nullish(),
           })
@@ -702,12 +760,14 @@ export async function engine(
           const { agents } = await bridge.listAgents(workspace || undefined);
           recommendation = recommendPanel({
             prompt: promptText,
-            agents,
+            agents: health.annotate(agents),
             workspace,
             workspaceLabel,
             protocol: req.protocolId ?? undefined,
             defaultProtocol,
             expertCount: req.expertCount ?? undefined,
+            excludedHarnesses: resolveExcluded(),
+            unhealthyHarnesses: health.unhealthyMap(),
             locale,
           });
           if (!recommendation.readyCount) {
@@ -719,11 +779,16 @@ export async function engine(
 
         const protocol =
           req.protocolId ?? recommendation?.protocol ?? defaultProtocol;
+        const autoMode: AutoMode =
+          autoStart && autoRecommend
+            ? resolveAutoMode(req.autoMode, true)
+            : "off";
         const hostMeta = {
           project_cwd: workspace,
           project_label: workspaceLabel,
           ...(recommendation?.host ?? {}),
-          auto_dispatch: autoStart && autoRecommend,
+          auto_dispatch: autoMode !== "off",
+          auto_mode: autoMode,
           auto_assign_roles: autoStart && autoRecommend,
         };
 
@@ -811,21 +876,45 @@ export async function engine(
         return { ok: true, seq, interjection };
       }
       case "council/set-auto-dispatch": {
+        const topicId = tid();
         const enabled = z.boolean().parse(p.enabled);
-        return store.transaction(tid(), (c) => {
+        const requestedMode = autoModeSchema.optional().parse(p.mode);
+        const nextMode: AutoMode = !enabled
+          ? "off"
+          : (requestedMode ?? "full_council");
+        const nextEnabled = nextMode !== "off";
+        const result = await store.transaction(topicId, (c) => {
           const existing = input(c.tree.metadata.codexhost ?? {});
           c.tree.metadata.codexhost = json.parse({
             ...existing,
-            auto_dispatch: enabled,
+            auto_dispatch: nextEnabled,
+            auto_mode: nextMode,
           });
           c.emit("topic.updated", c.tree.id);
-          return { auto_dispatch: enabled };
+          return { auto_dispatch: nextEnabled, auto_mode: nextMode };
         });
+        if (nextEnabled) {
+          await council.advanceCouncil(topicId);
+        }
+        return result;
       }
       case "council/cancel-run":
         return council.cancel(tid(), id.parse(p.runId));
-      case "council/retry-run":
-        return council.retry(tid(), id.parse(p.runId));
+      case "council/retry-run": {
+        const override = p.overrideConfig
+          ? z
+              .object({
+                harnessId: z.string().min(1).optional(),
+                model: z.union([z.string(), modelRef]).nullable().optional(),
+                thinking: z.string().optional(),
+              })
+              .strict()
+              .parse(p.overrideConfig)
+          : undefined;
+        return council.retry(tid(), id.parse(p.runId), override);
+      }
+      case "council/waive-run":
+        return council.waiveRun(tid(), id.parse(p.runId));
       case "council/runs": {
         const req = z
           .object({

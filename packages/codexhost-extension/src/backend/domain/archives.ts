@@ -86,7 +86,7 @@ export function exportMarkdownBundle(t: Topic) {
 export function inspectArchiveZip(blob: Buffer, forRestore = false): Topic {
   const files = readZip(blob);
   const decode = (name: string) =>
-    parseJsonBytes(files.get(name) ?? Buffer.alloc(0));
+    parseJsonBytes(files.get(name) ?? Buffer.alloc(0), 16 * 1024 * 1024);
   const m = decode("manifest.json");
   if (
     m?.format !== "althing-archive" ||
