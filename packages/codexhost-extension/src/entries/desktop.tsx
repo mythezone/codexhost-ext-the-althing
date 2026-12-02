@@ -34,10 +34,40 @@ type Desktop = HostApi & {
   };
   sidebar: {
     observeRows: (cb: (rows: readonly SidebarRowLike[]) => void) => () => void;
+    markThreadRead?: (id: string) => Promise<void> | void;
+  };
+  threads?: {
+    markRead?: (id: string) => Promise<void> | void;
   };
   navigate: { openThread: (id: string) => Promise<void> };
   track: (fn: () => void) => void;
 };
+
+const EMPTY_TITLE_PLACEHOLDER =
+  /^(?:untitled|new\s+(?:thread|chat)|未命名|新对话|新聊天|新会话|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+function isTreeChildrenForMain(
+  treeChildren: Element,
+  mainRows: ReadonlySet<HTMLElement>,
+): HTMLElement | null {
+  let prev = treeChildren.previousElementSibling;
+  for (let steps = 0; prev && steps < 3; steps++) {
+    for (const main of mainRows) {
+      if (prev === main || prev.contains(main)) return main;
+    }
+    prev = prev.previousElementSibling;
+  }
+  const parentNode = treeChildren.closest(
+    '[data-codexhost-sidebar-tree-node],[role="listitem"],li',
+  );
+  if (parentNode) {
+    for (const main of mainRows) {
+      if (parentNode.contains(main) && !treeChildren.contains(main))
+        return main;
+    }
+  }
+  return null;
+}
 declare const define: (extension: {
   activate: (api: Desktop) => () => void;
 }) => void;
@@ -157,14 +187,76 @@ function activate(api: Desktop) {
     expanded = new Map<string, boolean>(),
     expandedTopics = new Map<string, boolean>(),
     decoratedMainRows = new Set<HTMLElement>(),
-    foldedRows = new Set<HTMLElement>();
+    foldedRows = new Set<HTMLElement>(),
+    councilSubRows = new Set<HTMLElement>(),
+    fallbackTitleEls = new Set<HTMLElement>(),
+    resolvedThreadTitles = new Map<string, string>(),
+    requestedThreadTitles = new Set<string>(),
+    markedReadThreads = new Set<string>();
   let overlay: HTMLElement | undefined,
     unmount: (() => void) | undefined,
     resize: ResizeObserver | undefined,
     frame = 0,
     measured: Element[] = [],
     known: Project[] = [],
-    lastCatalogRefresh = 0;
+    lastCatalogRefresh = 0,
+    titleBatchTimer: ReturnType<typeof setTimeout> | undefined;
+  const queuedTitleIds = new Set<string>();
+
+  function queueThreadTitleFetch(threadId: string) {
+    if (
+      !threadId ||
+      resolvedThreadTitles.has(threadId) ||
+      requestedThreadTitles.has(threadId) ||
+      requestedThreadTitles.size >= 200
+    )
+      return;
+    requestedThreadTitles.add(threadId);
+    queuedTitleIds.add(threadId);
+    if (titleBatchTimer) return;
+    titleBatchTimer = setTimeout(() => {
+      titleBatchTimer = undefined;
+      if (ctrl.signal.aborted || !queuedTitleIds.size) return;
+      const batch = [...queuedTitleIds].slice(0, 30);
+      for (const id of batch) queuedTitleIds.delete(id);
+      void rpc
+        .call<{ titles?: Record<string, string> }>("codexhost/thread-titles", {
+          threadIds: batch,
+        })
+        .then((res) => {
+          if (ctrl.signal.aborted || !res?.titles) return;
+          let changed = false;
+          for (const [id, title] of Object.entries(res.titles)) {
+            const norm = normalizeThreadId(id);
+            if (norm && typeof title === "string" && title.trim()) {
+              resolvedThreadTitles.set(norm, title.trim());
+              changed = true;
+            }
+          }
+          if (changed) schedule();
+        })
+        .catch(() => {});
+      if (queuedTitleIds.size) {
+        const nextId = [...queuedTitleIds][0];
+        queuedTitleIds.delete(nextId);
+        requestedThreadTitles.delete(nextId);
+        queueThreadTitleFetch(nextId);
+      }
+    }, 60);
+  }
+
+  function markSubthreadRead(threadId: string) {
+    if (!threadId || markedReadThreads.has(threadId)) return;
+    markedReadThreads.add(threadId);
+    const fn = api.threads?.markRead || api.sidebar?.markThreadRead;
+    if (typeof fn === "function") {
+      try {
+        void Promise.resolve(fn(threadId)).catch(() => {});
+      } catch {
+        // Ignore optional host markRead failures.
+      }
+    }
+  }
 
   const top = element("button", "top");
   top.type = "button";
@@ -298,7 +390,10 @@ function activate(api: Desktop) {
 
   function syncThreadDecorations(scroll: Element | null) {
     const mainByThread = new Map<string, Card>();
-    const subThreadSet = new Set<string>();
+    const subThreadMap = new Map<
+      string,
+      { label: string; harnessId: string; topic: Card }
+    >();
     for (const c of cards) {
       const mainId = normalizeThreadId(c.council_thread_id);
       if (mainId) mainByThread.set(mainId, c);
@@ -306,7 +401,31 @@ function activate(api: Desktop) {
     for (const c of cards) {
       for (const sub of c.sub_threads ?? []) {
         const subId = normalizeThreadId(sub.threadId);
-        if (subId && !mainByThread.has(subId)) subThreadSet.add(subId);
+        if (subId && !mainByThread.has(subId)) {
+          subThreadMap.set(subId, {
+            label: sub.label,
+            harnessId: sub.harnessId,
+            topic: c,
+          });
+        }
+      }
+      if (c.panelist_bindings) {
+        for (const [pid, binding] of Object.entries(c.panelist_bindings)) {
+          const subId = normalizeThreadId(binding.threadId);
+          if (subId && !mainByThread.has(subId) && !subThreadMap.has(subId)) {
+            const seat = c.panelists.find((p) => p.id === pid);
+            const label = seat
+              ? seat.role
+                ? `${seat.name} · ${seat.role}`
+                : seat.name
+              : binding.harnessId || pid;
+            subThreadMap.set(subId, {
+              label,
+              harnessId: binding.harnessId,
+              topic: c,
+            });
+          }
+        }
       }
     }
 
@@ -332,39 +451,100 @@ function activate(api: Desktop) {
     );
 
     const nextMain = new Set<HTMLElement>();
+    const mainTopicByRow = new Map<HTMLElement, Card>();
     const nextFolded = new Set<HTMLElement>();
+    const nextCouncilSubs = new Set<HTMLElement>();
+    const nextFallbackTitleEls = new Set<HTMLElement>();
     const althingLabel = translate("The Althing", "议事厅");
 
+    // Pass 1: Decorate council main thread rows first so native tree children can resolve their parent council.
     for (const [el, normId] of rowPairs) {
       const mainTopic = mainByThread.get(normId);
-      if (mainTopic) {
-        nextMain.add(el);
-        if (el.dataset.althingMainThread !== mainTopic.id) {
-          el.dataset.althingMainThread = mainTopic.id;
+      if (!mainTopic) continue;
+      nextMain.add(el);
+      mainTopicByRow.set(el, mainTopic);
+      if (el.dataset.althingMainThread !== mainTopic.id) {
+        el.dataset.althingMainThread = mainTopic.id;
+      }
+      const anchor = threadRowAnchor(el);
+      if (anchor) {
+        const existing = el.querySelector<HTMLElement>(
+          '[data-althing-owned="thread-icon"]',
+        );
+        const badge = existing ?? element("span", "thread-icon");
+        if (!existing) {
+          badge.setAttribute("role", "img");
+          badge.append(icon(14));
         }
-        const anchor = threadRowAnchor(el);
-        if (anchor) {
-          const existing = el.querySelector<HTMLElement>(
-            '[data-althing-owned="thread-icon"]',
-          );
-          const badge = existing ?? element("span", "thread-icon");
-          if (!existing) {
-            badge.setAttribute("role", "img");
-            badge.append(icon(14));
-          }
-          const tip = `${althingLabel} · ${mainTopic.title}`;
-          if (badge.getAttribute("aria-label") !== tip) {
-            badge.setAttribute("aria-label", tip);
-            badge.title = tip;
-          }
-          if (!isAlreadyMounted(badge, anchor.target, anchor.position)) {
-            api.dom.mount(badge, anchor.target, anchor.position);
-          }
+        const tip = `${althingLabel} · ${mainTopic.title}`;
+        if (badge.getAttribute("aria-label") !== tip) {
+          badge.setAttribute("aria-label", tip);
+          badge.title = tip;
         }
-        continue;
+        if (!isAlreadyMounted(badge, anchor.target, anchor.position)) {
+          api.dom.mount(badge, anchor.target, anchor.position);
+        }
+      }
+    }
+
+    // Pass 2: Fold top-level sub-agent duplicates, mark all council sub-agents read, and fill missing titles.
+    for (const [el, normId] of rowPairs) {
+      if (nextMain.has(el)) continue;
+      const knownSub = subThreadMap.get(normId);
+      const treeBox = el.closest("[data-codexhost-sidebar-tree-children]");
+      const parentMainEl = treeBox
+        ? isTreeChildrenForMain(treeBox, nextMain)
+        : null;
+      const parentTopic = parentMainEl
+        ? mainTopicByRow.get(parentMainEl)
+        : knownSub?.topic;
+
+      if (!knownSub && !parentMainEl) continue;
+
+      // Mark every council sub-agent row as read by default (CSS suppresses unread dot/bold + optional host API).
+      nextCouncilSubs.add(el);
+      if (el.dataset.althingCouncilSubthread !== "true") {
+        el.dataset.althingCouncilSubthread = "true";
+      }
+      markSubthreadRead(normId);
+
+      // Fill missing/placeholder titles (e.g. native codex child threads whose thread/list omits title).
+      const titleEl =
+        el.querySelector<HTMLElement>("[data-thread-title]") ||
+        el.querySelector<HTMLElement>("[data-thread-title-trigger]");
+      if (titleEl) {
+        const rawTitle = (titleEl.textContent || "").trim();
+        const isUnnamed = !rawTitle || EMPTY_TITLE_PLACEHOLDER.test(rawTitle);
+        if (isUnnamed) {
+          let fallback =
+            knownSub?.label || resolvedThreadTitles.get(normId) || "";
+          if (!fallback) {
+            queueThreadTitleFetch(normId);
+            const agentAttr =
+              el
+                .querySelector("[data-codexhost-sidebar-agent-icon]")
+                ?.getAttribute("data-codexhost-sidebar-agent-icon") || "";
+            const seatLabel = agentAttr
+              ? agentAttr[0].toUpperCase() + agentAttr.slice(1)
+              : translate("Expert", "专家");
+            fallback = parentTopic
+              ? `${seatLabel} · ${parentTopic.title}`
+              : seatLabel;
+          }
+          nextFallbackTitleEls.add(titleEl);
+          const mode = rawTitle ? "placeholder" : "empty";
+          if (titleEl.dataset.althingFallbackTitle !== fallback) {
+            titleEl.dataset.althingFallbackTitle = fallback;
+          }
+          if (titleEl.dataset.althingEmptyTitle !== mode) {
+            titleEl.dataset.althingEmptyTitle = mode;
+          }
+          if (!el.title) el.title = fallback;
+        }
       }
 
-      if (subThreadSet.has(normId) && !el.closest(foreign)) {
+      // Hide top-level duplicate sub-thread rows outside CodexHost's native tree children.
+      if (knownSub && !el.closest(foreign)) {
         const isActive =
           (activeComposerId && activeComposerId === normId) ||
           el.matches(ACTIVE_THREAD_SELECTOR) ||
@@ -400,6 +580,23 @@ function activate(api: Desktop) {
     }
     foldedRows.clear();
     for (const el of nextFolded) foldedRows.add(el);
+
+    for (const el of councilSubRows) {
+      if (!nextCouncilSubs.has(el)) {
+        delete el.dataset.althingCouncilSubthread;
+      }
+    }
+    councilSubRows.clear();
+    for (const el of nextCouncilSubs) councilSubRows.add(el);
+
+    for (const el of fallbackTitleEls) {
+      if (!nextFallbackTitleEls.has(el)) {
+        delete el.dataset.althingFallbackTitle;
+        delete el.dataset.althingEmptyTitle;
+      }
+    }
+    fallbackTitleEls.clear();
+    for (const el of nextFallbackTitleEls) fallbackTitleEls.add(el);
   }
 
   function update() {
@@ -867,6 +1064,8 @@ function activate(api: Desktop) {
     ctrl.abort();
     close();
     cancelAnimationFrame(frame);
+    clearTimeout(titleBatchTimer);
+    titleBatchTimer = undefined;
     mutations.disconnect();
     offCommand();
     offRows();
@@ -882,6 +1081,15 @@ function activate(api: Desktop) {
       delete el.dataset.althingFoldedSubthread;
     }
     foldedRows.clear();
+    for (const el of councilSubRows) {
+      delete el.dataset.althingCouncilSubthread;
+    }
+    councilSubRows.clear();
+    for (const el of fallbackTitleEls) {
+      delete el.dataset.althingFallbackTitle;
+      delete el.dataset.althingEmptyTitle;
+    }
+    fallbackTitleEls.clear();
     for (const { box } of groups.values()) box.remove();
     groups.clear();
     document.removeEventListener("click", native, true);

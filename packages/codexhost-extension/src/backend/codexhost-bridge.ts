@@ -26,6 +26,7 @@ export type Start = {
 export type ThreadSnapshot = {
   threadId: string;
   status: string;
+  title?: string;
   totalTurns?: number;
   turn?: { turnId: string; status: string } | null;
   progress?: { text: string; turnId?: string }[];

@@ -1,14 +1,111 @@
 import { useEffect, useMemo, useState } from "react";
-import type { Agenda, SubAgenda, Topic } from "./types";
-import { useL, useWorkspace } from "./context";
-import { Modal } from "./ui";
+import type { Agenda, Contribution, SubAgenda, Topic } from "./types";
+import { useL, useWorkspace, type Run, type Translate } from "./context";
+import { Markdown, Modal } from "./ui";
 import { roundPrompt, protocols } from "../backend/domain/protocols";
 
-export function Runs({ topic, sub }: { topic: Topic; sub?: SubAgenda }) {
+const MARKDOWN_HINT = /(?:^|\n)\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|```)|\*\*[^*\n]+\*\*/;
+
+function runKindLabel(r: Run, l: Translate): string {
+  if (r.kind === "plan") return l("Agenda plan", "议程规划");
+  if (r.kind === "synthesis") return l("Synthesis", "主持人综述");
+  if (r.kind === "agenda_conclusion")
+    return l("Agenda conclusion", "议程结论");
+  if (r.kind === "report") return l("Final report", "总报告");
+  if (r.roundType === "critique") return l("Peer critique", "交叉质询");
+  if (r.roundType === "rebuttal") return l("Rebuttal", "反驳回应");
+  if (r.roundType === "synthesis_request")
+    return l("Synthesis input", "补充综述");
+  return l("Opening", "首轮立论");
+}
+
+function completedNote(
+  r: Run,
+  contributions: Map<string, Contribution>,
+  l: Translate,
+) {
+  if (r.kind === "panelist" && r.contributionId) {
+    const c = contributions.get(r.contributionId);
+    if (c?.summary?.trim()) {
+      return (
+        <div className="run-preview">
+          <Markdown text={c.summary} />
+        </div>
+      );
+    }
+  }
+  const msg =
+    r.kind === "plan"
+      ? l("Agenda plan saved.", "议程规划已保存。")
+      : r.kind === "synthesis"
+        ? l("Sub-agenda synthesis saved.", "子议题综述已保存。")
+        : r.kind === "agenda_conclusion"
+          ? l("Agenda conclusion published.", "议程结论已发布。")
+          : r.kind === "report"
+            ? l("Report published.", "报告已发布。")
+            : l("Response recorded.", "发言已记录。");
+  return <p className="run-status-line">{msg}</p>;
+}
+
+function renderRunBody(
+  r: Run,
+  contributions: Map<string, Contribution>,
+  l: Translate,
+) {
+  if (r.status === "failed" || r.status === "cancelled") {
+    return r.error ? <p className="run-status-line">{r.error}</p> : null;
+  }
+  if (r.status === "completed") {
+    return completedNote(r, contributions, l);
+  }
+  const text = (r.progressText || "").trim();
+  if (!text) return null;
+  if (/^\s*[\[{]/.test(text)) {
+    return (
+      <p className="run-status-line">
+        {l("Generating structured output…", "正在生成结构化输出…")}
+      </p>
+    );
+  }
+  if (text.length > 180 || MARKDOWN_HINT.test(text)) {
+    return (
+      <div className="run-preview">
+        <Markdown text={text} />
+      </div>
+    );
+  }
+  return <p className="run-status-line">{text}</p>;
+}
+
+export function Runs({
+  topic,
+  sub,
+  collapsible = false,
+  defaultOpen = false,
+}: {
+  topic: Topic;
+  sub?: SubAgenda;
+  collapsible?: boolean;
+  defaultOpen?: boolean;
+}) {
   const { runs, surface, rpc, perform, busy } = useWorkspace(),
     l = useL(),
     [link, setLink] = useState("");
   const visible = runs.filter((r) => !sub || r.subAgendaId === sub.id);
+  const { contributions, subTitles } = useMemo(() => {
+    const contributions = new Map<string, Contribution>();
+    const subTitles = new Map<string, { title: string; completed: boolean }>();
+    for (const ag of topic.agendas) {
+      for (const s of ag.sub_agendas) {
+        subTitles.set(s.id, {
+          title: s.code ? `${s.code} ${s.title}` : s.title,
+          completed: s.status === "completed",
+        });
+        for (const c of s.contributions) contributions.set(c.id, c);
+      }
+    }
+    return { contributions, subTitles };
+  }, [topic.agendas]);
   if (!visible.length) return null;
   const translate = {
     queued: "排队中",
@@ -17,82 +114,95 @@ export function Runs({ topic, sub }: { topic: Topic; sub?: SubAgenda }) {
     failed: "失败",
     cancelled: "已取消",
   };
-  return (
-    <section className="panel">
-      <h2>{l("Delegated runs", "子会话")}</h2>
-      {visible.map((r) => (
-        <div className="run-card" key={r.id}>
-          <div>
-            <strong>
-              {topic.panelists.find((p) => p.id === r.panelistId)?.name ||
-                topic.moderator.name ||
-                l("Moderator", "主持人")}
-            </strong>
-            <small>
-              {[
-                r.harnessId,
-                typeof r.model === "string"
-                  ? r.model
-                  : [r.model?.id, r.model?.serviceTier]
-                      .filter(Boolean)
-                      .join(" · "),
-                r.thinking,
-              ]
-                .filter(Boolean)
-                .join(" / ")}
-            </small>
-          </div>
-          <span className={"status " + r.status}>
-            {l(r.status, translate[r.status])}
-            {r.waived ? " · " + l("skipped", "已跳过") : ""}
-          </span>
-          <p>{r.error || r.progressText}</p>
-          <div className="tools">
-            {r.threadId && (
-              <button
-                onClick={() => {
-                  if (surface.openThread)
-                    void perform(() => surface.openThread!(r.threadId!));
-                  else
-                    setLink(
-                      "codex://threads/" + encodeURIComponent(r.threadId!),
-                    );
-                }}
-              >
-                {l("Open Thread", "打开子会话")}
-              </button>
-            )}
-            {(["queued", "running"].includes(r.status) ||
-              (!runs.some((next) => next.retryOf === r.id) &&
-                ["failed", "cancelled"].includes(r.status))) && (
-              <button
-                disabled={busy || r.cancelRequested}
-                onClick={() =>
-                  void perform(() =>
-                    rpc.call(
-                      ["queued", "running"].includes(r.status)
-                        ? "council/cancel-run"
-                        : "council/retry-run",
-                      { topicId: topic.id, runId: r.id },
-                    ),
-                  )
-                }
-              >
-                {["queued", "running"].includes(r.status)
-                  ? l("Cancel", "取消")
-                  : l("Retry", "重试")}
-              </button>
-            )}
-            {r.kind === "panelist" &&
-              ["failed", "cancelled"].includes(r.status) &&
-              !r.waived &&
-              !runs.some((next) => next.retryOf === r.id) &&
-              !runs.some(
-                (other) =>
-                  other.dispatchId === r.dispatchId &&
-                  other.panelistId === r.panelistId &&
-                  other.status === "completed",
-              ) && (
+  const cards = (
+    <>
+      {visible.map((r) => {
+        const subMeta = r.subAgendaId ? subTitles.get(r.subAgendaId) : undefined;
+        const canSkip =
+          r.kind === "panelist" &&
+          ["failed", "cancelled"].includes(r.status) &&
+          !r.waived &&
+          topic.status !== "completed" &&
+          topic.status !== "archived" &&
+          !subMeta?.completed &&
+          !runs.some((next) => next.retryOf === r.id) &&
+          !runs.some(
+            (other) =>
+              other.dispatchId === r.dispatchId &&
+              other.panelistId === r.panelistId &&
+              other.status === "completed",
+          );
+        return (
+          <div className="run-card" key={r.id}>
+            <div>
+              <strong>
+                {r.attribution?.panelist_name ||
+                  topic.panelists.find((p) => p.id === r.panelistId)?.name ||
+                  topic.moderator.name ||
+                  l("Moderator", "主持人")}
+              </strong>
+              <small>
+                {[
+                  runKindLabel(r, l),
+                  !sub ? subMeta?.title : "",
+                  r.harnessId,
+                  typeof r.model === "string"
+                    ? r.model
+                    : [r.model?.id, r.model?.serviceTier]
+                        .filter(Boolean)
+                        .join(" · "),
+                  r.thinking,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </small>
+            </div>
+            <span className={"status " + r.status}>
+              {l(r.status, translate[r.status])}
+              {r.waived ? " · " + l("skipped", "已跳过") : ""}
+            </span>
+            <div className="run-body">
+              {renderRunBody(r, contributions, l)}
+            </div>
+            <div className="tools">
+              {r.threadId && (
+                <button
+                  onClick={() => {
+                    if (surface.openThread)
+                      void perform(() => surface.openThread!(r.threadId!));
+                    else
+                      setLink(
+                        "codex://threads/" + encodeURIComponent(r.threadId!),
+                      );
+                  }}
+                >
+                  {l("Open Thread", "打开子会话")}
+                </button>
+              )}
+              {(["queued", "running"].includes(r.status) ||
+                (!runs.some((next) => next.retryOf === r.id) &&
+                  ["failed", "cancelled"].includes(r.status) &&
+                  topic.status !== "completed" &&
+                  topic.status !== "archived")) && (
+                <button
+                  disabled={busy || r.cancelRequested}
+                  onClick={() =>
+                    void perform(() =>
+                      rpc.call(
+                        ["queued", "running"].includes(r.status)
+                          ? "council/cancel-run"
+                          : "council/retry-run",
+                        { topicId: topic.id, runId: r.id },
+                      ),
+                    )
+                  }
+                >
+                  {["queued", "running"].includes(r.status)
+                    ? l("Cancel", "取消")
+                    : l("Retry", "重试")}
+                </button>
+              )}
+              {canSkip && (
                 <button
                   disabled={busy}
                   onClick={() =>
@@ -107,9 +217,10 @@ export function Runs({ topic, sub }: { topic: Topic; sub?: SubAgenda }) {
                   {l("Skip & continue", "跳过并继续")}
                 </button>
               )}
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
       {link && (
         <Modal title={l("Open Thread", "打开子会话")} close={() => setLink("")}>
           <input
@@ -127,6 +238,26 @@ export function Runs({ topic, sub }: { topic: Topic; sub?: SubAgenda }) {
           </button>
         </Modal>
       )}
+    </>
+  );
+  if (collapsible) {
+    return (
+      <details
+        className="panel runs-drawer"
+        open={defaultOpen || undefined}
+      >
+        <summary>
+          <span>{l("Delegated runs", "子会话记录")}</span>
+          <span className="tag">{visible.length}</span>
+        </summary>
+        {cards}
+      </details>
+    );
+  }
+  return (
+    <section className="panel">
+      <h2>{l("Delegated runs", "子会话")}</h2>
+      {cards}
     </section>
   );
 }

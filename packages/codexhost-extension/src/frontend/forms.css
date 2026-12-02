@@ -28,6 +28,15 @@ legend {font-weight:750;padding-inline:5px}
 .run-card {border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 14px;padding-block:10px}
 .run-card small {display:block;color:var(--muted)}
 .run-card p {white-space:pre-wrap;overflow-wrap:anywhere}
+.run-body {min-width:0}
+.run-status-line {margin:2px 0;color:var(--muted);font-size:.92rem}
+.run-preview {max-height:220px;overflow:auto;padding:6px 10px;border-radius:7px;background:var(--wash);font-size:.9rem}
+.run-preview .prose > :first-child {margin-top:0}
+.run-preview .prose > :last-child {margin-bottom:0}
+.runs-drawer summary,.failure-history-fold summary {cursor:pointer;display:flex;align-items:center;gap:8px;font-weight:700;color:var(--muted)}
+.runs-drawer[open] summary,.failure-history-fold[open] summary {margin-bottom:10px;color:var(--ink)}
+.failure-history-fold {border-left:3px solid var(--line);background:var(--soft)}
+.final-report-article .prose {margin-top:12px}
 .run-card .status.running {background:var(--live-fill);color:var(--blue-ink)}
 .run-card .status.failed,.problem {color:var(--ink);background:var(--peach);padding:6px 12px}
 [aria-pressed=true]:not(.chosen) {border-color:var(--primary)}

@@ -43,6 +43,7 @@ const handlers = [
   "codexhost/status",
   "codexhost/projects",
   "codexhost/threads",
+  "codexhost/thread-titles",
   "codexhost/agents",
   "codexhost/harnesses",
   "codexhost/harness-inspect",
@@ -231,6 +232,33 @@ export async function engine(
             .strict()
             .parse(p),
         );
+      case "codexhost/thread-titles": {
+        const { threadIds } = z
+          .object({
+            threadIds: z.array(z.string().trim().min(1).max(160)).max(30),
+          })
+          .strict()
+          .parse(p);
+        const unique = [...new Set(threadIds)];
+        const titles: Record<string, string> = {};
+        const queue = unique.values();
+        async function worker() {
+          for (const threadId of queue) {
+            try {
+              const snap = await bridge.readThread(threadId);
+              if (typeof snap.title === "string" && snap.title.trim()) {
+                titles[threadId] = snap.title.trim().slice(0, 140);
+              }
+            } catch {
+              // Ignore missing or unreadable thread titles.
+            }
+          }
+        }
+        await Promise.all(
+          Array.from({ length: Math.min(4, unique.length) }, worker),
+        );
+        return { titles };
+      }
       case "codexhost/agents": {
         const { cwd, refresh } = z
           .object({

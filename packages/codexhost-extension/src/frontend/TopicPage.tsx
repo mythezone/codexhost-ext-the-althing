@@ -7,8 +7,8 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import type { Topic, SubAgenda } from "./types";
-import { useL, useWorkspace } from "./context";
+import type { Topic, SubAgenda, Report } from "./types";
+import { useL, useWorkspace, type Run } from "./context";
 import TopicNavigation from "./TopicNavigation";
 import { Discussion, type Target } from "./Discussion";
 import { DispatchDialog, QuickEdit, Runs } from "./Controls";
@@ -19,6 +19,133 @@ import "./plugins/builtins";
 import { plugins } from "./plugins/registry";
 import { Overview } from "./Overview";
 import type { Destination } from "./host";
+
+function isRunResolvedOrContinued(r: Run, t: Topic, runs: Run[]): boolean {
+  if (r.waived) return true;
+  if (runs.some((other) => other.retryOf === r.id)) return true;
+  if (t.status === "completed" || t.status === "archived") return true;
+  if (r.kind === "plan") return t.agendas.length > 0;
+  if (r.kind === "report") return Boolean(t.final_report_id);
+  if (r.kind === "agenda_conclusion" && r.agendaId) {
+    const ag = t.agendas.find((item) => item.id === r.agendaId);
+    if (ag && (ag.conclusion_summary.trim() || ag.report_id)) return true;
+  }
+  if (r.subAgendaId) {
+    const sub = t.agendas
+      .flatMap((ag) => ag.sub_agendas)
+      .find((item) => item.id === r.subAgendaId);
+    if (r.kind === "synthesis") {
+      if (sub && (sub.status === "completed" || sub.synthesis_summary.trim()))
+        return true;
+    }
+    if (r.kind === "panelist") {
+      if (
+        runs.some(
+          (other) =>
+            other.dispatchId === r.dispatchId &&
+            other.panelistId === r.panelistId &&
+            other.status === "completed",
+        )
+      )
+        return true;
+      if (sub) {
+        if (sub.status === "completed" || sub.synthesis_summary.trim())
+          return true;
+        if (
+          r.dispatchId &&
+          r.panelistId &&
+          sub.contributions.some(
+            (c) =>
+              c.dispatch_id === r.dispatchId && c.panelist_id === r.panelistId,
+          )
+        )
+          return true;
+        if (
+          r.roundNumber &&
+          sub.dispatches.some((d) => d.round_number > r.roundNumber!)
+        )
+          return true;
+      }
+      if (
+        runs.some(
+          (other) =>
+            other.kind === "synthesis" &&
+            other.subAgendaId === r.subAgendaId &&
+            ["queued", "running", "completed"].includes(other.status),
+        )
+      )
+        return true;
+    }
+  }
+  return false;
+}
+
+function FinalReportInline({
+  topic,
+  reportId,
+  openFull,
+}: {
+  topic: Topic;
+  reportId: string;
+  openFull: () => void;
+}) {
+  const l = useL(),
+    { rpc, locale } = useWorkspace();
+  const [loaded, setLoaded] = useState<Report | null>(null);
+  useEffect(() => {
+    let live = true;
+    setLoaded(null);
+    rpc
+      .call<Report>("reports/get", {
+        topicId: topic.id,
+        reportId,
+        ...(locale && { locale }),
+      })
+      .then((r) => {
+        if (live) setLoaded(r);
+      })
+      .catch(() => {
+        // Leave button-based ReportReader available even if inline fetch fails.
+      });
+    return () => {
+      live = false;
+    };
+  }, [rpc, topic.id, reportId, locale]);
+
+  if (loaded?.markdown_content?.trim()) {
+    return (
+      <article className="panel final-report-article">
+        <div className="card-heading">
+          <h2>{loaded.title}</h2>
+          <div className="tools">
+            <span className="tag">v{loaded.version}</span>
+            <button onClick={openFull}>
+              {l("Open full reader / Print", "全屏阅读 / 打印")}
+            </button>
+          </div>
+        </div>
+        <Markdown text={loaded.markdown_content} />
+      </article>
+    );
+  }
+  if (loaded && !loaded.markdown_content?.trim()) {
+    return (
+      <section className="panel final-report-article">
+        <div className="card-heading">
+          <h2>{loaded.title}</h2>
+          <button className="primary" onClick={openFull}>
+            {l("Open full reader / Print", "全屏阅读 / 打印")}
+          </button>
+        </div>
+        {topic.executive_summary && <Markdown text={topic.executive_summary} />}
+        {topic.key_takeaways.length > 0 && (
+          <Points items={topic.key_takeaways} />
+        )}
+      </section>
+    );
+  }
+  return null;
+}
 export function TopicPage({
   topic: t,
   initial,
@@ -139,7 +266,13 @@ export function TopicPage({
       ? t.reports.filter((r) => !r.agenda_id)
       : a
         ? t.reports.filter((r) => r.agenda_id === a.id)
-        : t.reports;
+        : tab === "overview"
+          ? t.reports
+          : [];
+  const primaryFinalReport =
+    tab === "final"
+      ? (reports.find((r) => r.id === t.final_report_id) ?? reports[0])
+      : undefined;
   const planRun = [...runs].reverse().find((r) => r.kind === "plan");
   const planning =
     !!planRun && ["queued", "running"].includes(planRun.status);
@@ -160,20 +293,12 @@ export function TopicPage({
   const autoMode =
     hostMeta.auto_mode ?? (hostMeta.auto_dispatch ? "full_council" : "off");
   const autoDispatchOn = autoMode !== "off";
-  const unresolvedFailed = runs.filter(
-    (r) =>
-      r.status === "failed" &&
-      !r.waived &&
-      !runs.some((other) => other.retryOf === r.id) &&
-      !(
-        r.kind === "panelist" &&
-        runs.some(
-          (other) =>
-            other.dispatchId === r.dispatchId &&
-            other.panelistId === r.panelistId &&
-            other.status === "completed",
-        )
-      ),
+  const failedRuns = runs.filter((r) => r.status === "failed");
+  const blockingFailed = failedRuns.filter(
+    (r) => !isRunResolvedOrContinued(r, t, runs),
+  );
+  const historicalFailed = failedRuns.filter((r) =>
+    isRunResolvedOrContinued(r, t, runs),
   );
   const activeRun = liveRuns.find((r) => r.subAgendaId) ?? openingRuns[0];
   const activeOpeningSubId = activeRun?.subAgendaId;
@@ -191,7 +316,8 @@ export function TopicPage({
       )
     : false;
   const subHasFailedSlots = s
-    ? unresolvedFailed.some(
+    ? s.status !== "completed" &&
+      blockingFailed.some(
         (r) => r.kind === "panelist" && r.subAgendaId === s.id,
       )
     : false;
@@ -283,102 +409,101 @@ export function TopicPage({
       />
       {tab === "overview" && (
         <>
-          {unresolvedFailed.length > 0 && t.status !== "archived" && (
-            <section className="panel failure-alert-card" role="alert">
-              <div className="card-heading">
-                <h2>
-                  {l(
-                    "Council run failed — action needed",
-                    "议会执行失败 — 需要处理",
-                  )}
-                </h2>
-                <span className="status failed">
-                  {unresolvedFailed.length} {l("failed", "项失败")}
-                </span>
-              </div>
-              <p className="small">
-                {liveRuns.length === 0
-                  ? l(
-                      "No active runs remain. Swap the failing expert or retry, or skip a failed panelist seat to continue synthesis.",
-                      "当前已无活跃子会话。可在「配置专家与角色」更换执行器后重试，或跳过失败专家席位继续推进综述。",
-                    )
-                  : l(
-                      "Some seats failed while other runs continue. You can swap & retry or skip failed seats.",
-                      "部分席位执行失败（其余席位仍在进行）。你可以更换专家重试，或跳过失败席位。",
+          {blockingFailed.length > 0 &&
+            liveRuns.length === 0 &&
+            t.status !== "archived" && (
+              <section className="panel failure-alert-card" role="alert">
+                <div className="card-heading">
+                  <h2>
+                    {l(
+                      "Council run failed — action needed",
+                      "议会执行失败 — 需要处理",
                     )}
-              </p>
-              <ul className="failure-alert-list">
-                {unresolvedFailed.map((r) => {
-                  const seatName =
-                    r.attribution?.panelist_name ||
-                    t.panelists.find((p) => p.id === r.panelistId)?.name ||
-                    t.moderator.name ||
-                    l("Moderator", "主持人");
-                  const subInfo = r.subAgendaId
-                    ? subTitleMap.get(r.subAgendaId)
-                    : undefined;
-                  return (
-                    <li className="failure-alert-item" key={r.id}>
-                      <div>
-                        <strong>{seatName}</strong>{" "}
-                        <small>
-                          {[r.harnessId, subInfo?.title]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </small>
-                        {r.error && <p className="small">{r.error}</p>}
-                      </div>
-                      <div className="tools">
-                        <button
-                          disabled={busy}
-                          onClick={() =>
-                            call("council/retry-run", { runId: r.id })
-                          }
-                        >
-                          {l("Retry", "重试")}
-                        </button>
-                        {r.kind === "panelist" && (
+                  </h2>
+                  <span className="status failed">
+                    {blockingFailed.length} {l("failed", "项失败")}
+                  </span>
+                </div>
+                <p className="small">
+                  {l(
+                    "No active runs remain. Swap the failing expert or retry, or skip a failed panelist seat to continue synthesis.",
+                    "当前已无活跃子会话。可在「配置专家与角色」更换执行器后重试，或跳过失败专家席位继续推进综述。",
+                  )}
+                </p>
+                <ul className="failure-alert-list">
+                  {blockingFailed.map((r) => {
+                    const seatName =
+                      r.attribution?.panelist_name ||
+                      t.panelists.find((p) => p.id === r.panelistId)?.name ||
+                      t.moderator.name ||
+                      l("Moderator", "主持人");
+                    const subInfo = r.subAgendaId
+                      ? subTitleMap.get(r.subAgendaId)
+                      : undefined;
+                    return (
+                      <li className="failure-alert-item" key={r.id}>
+                        <div>
+                          <strong>{seatName}</strong>{" "}
+                          <small>
+                            {[r.harnessId, subInfo?.title]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </small>
+                          {r.error && <p className="small">{r.error}</p>}
+                        </div>
+                        <div className="tools">
                           <button
                             disabled={busy}
                             onClick={() =>
-                              call("council/waive-run", { runId: r.id })
+                              call("council/retry-run", { runId: r.id })
                             }
                           >
-                            {l("Skip seat & continue", "跳过该席并继续")}
+                            {l("Retry", "重试")}
                           </button>
-                        )}
-                        {subInfo && (
-                          <button
-                            onClick={() => pick(subInfo.agendaId, r.subAgendaId!)}
-                          >
-                            {l("Inspect", "查看")}
-                          </button>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-              <div className="tools">
-                <button className="primary" onClick={() => show("roles")}>
-                  {l("Swap / configure experts", "更换或配置专家")}
-                </button>
-                {!autoDispatchOn && t.status !== "completed" && (
-                  <button
-                    disabled={busy}
-                    onClick={() =>
-                      call("council/set-auto-dispatch", {
-                        enabled: true,
-                        mode: "full_council",
-                      })
-                    }
-                  >
-                    {l("Resume auto-dispatch", "恢复自动推进")}
+                          {r.kind === "panelist" && (
+                            <button
+                              disabled={busy}
+                              onClick={() =>
+                                call("council/waive-run", { runId: r.id })
+                              }
+                            >
+                              {l("Skip seat & continue", "跳过该席并继续")}
+                            </button>
+                          )}
+                          {subInfo && (
+                            <button
+                              onClick={() =>
+                                pick(subInfo.agendaId, r.subAgendaId!)
+                              }
+                            >
+                              {l("Inspect", "查看")}
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="tools">
+                  <button className="primary" onClick={() => show("roles")}>
+                    {l("Swap / configure experts", "更换或配置专家")}
                   </button>
-                )}
-              </div>
-            </section>
-          )}
+                  {!autoDispatchOn && t.status !== "completed" && (
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        call("council/set-auto-dispatch", {
+                          enabled: true,
+                          mode: "full_council",
+                        })
+                      }
+                    >
+                      {l("Resume auto-dispatch", "恢复自动推进")}
+                    </button>
+                  )}
+                </div>
+              </section>
+            )}
           {(planning || openingLive || (autoDispatchOn && liveRuns.length > 0)) && (
             <section className="panel kickoff-card" aria-live="polite">
               <div className="card-heading">
@@ -529,6 +654,90 @@ export function TopicPage({
             </section>
           )}
           <Overview topic={t} select={pick} open={setReport} />
+          {((blockingFailed.length > 0 && liveRuns.length > 0) ||
+            historicalFailed.length > 0) && (
+            <details className="panel failure-history-fold">
+              <summary>
+                {blockingFailed.length > 0 && liveRuns.length > 0
+                  ? l(
+                      `${blockingFailed.length} run error(s) while council continues — click to inspect`,
+                      `推进过程中有 ${blockingFailed.length} 项执行异常（议会仍在继续，点击展开追溯）`,
+                    )
+                  : l(
+                      `${historicalFailed.length} historical run error(s) (resolved / continued) — click to inspect`,
+                      `${historicalFailed.length} 条历史执行异常（已解决或已继续，点击展开追溯）`,
+                    )}
+              </summary>
+              <ul className="failure-alert-list">
+                {(blockingFailed.length > 0 && liveRuns.length > 0
+                  ? [...blockingFailed, ...historicalFailed]
+                  : historicalFailed
+                ).map((r) => {
+                  const isBlocking = blockingFailed.includes(r);
+                  const seatName =
+                    r.attribution?.panelist_name ||
+                    t.panelists.find((p) => p.id === r.panelistId)?.name ||
+                    t.moderator.name ||
+                    l("Moderator", "主持人");
+                  const subInfo = r.subAgendaId
+                    ? subTitleMap.get(r.subAgendaId)
+                    : undefined;
+                  return (
+                    <li className="failure-alert-item" key={r.id}>
+                      <div>
+                        <strong>{seatName}</strong>{" "}
+                        <small>
+                          {[
+                            r.harnessId,
+                            subInfo?.title,
+                            isBlocking
+                              ? l("active issue", "待处理")
+                              : l("resolved / continued", "已继续"),
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </small>
+                        {r.error && <p className="small">{r.error}</p>}
+                      </div>
+                      <div className="tools">
+                        {isBlocking && t.status !== "archived" && (
+                          <>
+                            <button
+                              disabled={busy}
+                              onClick={() =>
+                                call("council/retry-run", { runId: r.id })
+                              }
+                            >
+                              {l("Retry", "重试")}
+                            </button>
+                            {r.kind === "panelist" && (
+                              <button
+                                disabled={busy}
+                                onClick={() =>
+                                  call("council/waive-run", { runId: r.id })
+                                }
+                              >
+                                {l("Skip seat & continue", "跳过该席并继续")}
+                              </button>
+                            )}
+                          </>
+                        )}
+                        {subInfo && (
+                          <button
+                            onClick={() =>
+                              pick(subInfo.agendaId, r.subAgendaId!)
+                            }
+                          >
+                            {l("Inspect", "查看")}
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </details>
+          )}
         </>
       )}
       {a && (
@@ -634,8 +843,19 @@ export function TopicPage({
         </>
       )}
       {Extra && <Extra topic={t} configure={() => show("roles")} />}
-      <Runs topic={t} sub={s} />
-      {(reports.length > 0 || tab === "final") && (
+      {s ? (
+        <Runs topic={t} sub={s} />
+      ) : (
+        tab === "overview" && (
+          <Runs topic={t} collapsible defaultOpen={liveRuns.length > 0} />
+        )
+      )}
+      {((reports.length > 0 &&
+        (tab === "final" ||
+          Boolean(a) ||
+          (tab === "overview" &&
+            !["completed", "archived"].includes(t.status)))) ||
+        tab === "final") && (
         <section className="panel">
           <h2>{l("Reports", "报告")}</h2>
           <div className="tools resource-actions">
@@ -649,6 +869,13 @@ export function TopicPage({
             <p>{l("No report published yet.", "尚无已发布的报告。")}</p>
           )}
         </section>
+      )}
+      {tab === "final" && primaryFinalReport && (
+        <FinalReportInline
+          topic={t}
+          reportId={primaryFinalReport.id}
+          openFull={() => setReport(primaryFinalReport.id)}
+        />
       )}
       {tab === "overview" && t.archives.length > 0 && (
         <section className="panel">

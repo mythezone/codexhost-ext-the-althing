@@ -9,6 +9,7 @@ import { temp } from "./helpers.ts";
 type Thread = {
   threadId: string;
   parentThreadId: string | null;
+  title: string;
   turnId: string;
   status: string;
   output: string;
@@ -124,6 +125,7 @@ export async function mockHost(t: TestContext) {
             typeof body.parentThreadId === "string"
               ? body.parentThreadId
               : null,
+          title: typeof body.taskName === "string" ? body.taskName : "",
           status: "running",
           turnId,
           output: "",
@@ -158,6 +160,7 @@ export async function mockHost(t: TestContext) {
         const totalTurns = thread.totalTurns ?? 1;
         const base = {
           threadId: thread.threadId,
+          title: thread.title,
           harnessId: "codex",
           totalTurns,
           turn: thread.noTurn

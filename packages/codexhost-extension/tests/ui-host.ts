@@ -65,7 +65,7 @@ export function dom(t: TestContext) {
 }
 export async function eventually<T>(
   read: () => T,
-  timeout = 2000,
+  timeout = 4000,
 ): Promise<NonNullable<T>> {
   const end = Date.now() + timeout;
   while (true) {

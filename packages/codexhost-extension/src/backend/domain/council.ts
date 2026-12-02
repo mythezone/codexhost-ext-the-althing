@@ -635,15 +635,19 @@ export function toCard(t: StoredTopic): Card {
       !Array.isArray(r.attribution)
         ? (r.attribution as Record<string, unknown>)
         : null;
+    const baseName = String(attr?.panelist_name || seat?.name || pid || "Expert");
+    const role = String(attr?.role || seat?.role || "").trim();
     const label = isPanelist
-      ? String(attr?.panelist_name || seat?.name || pid || "Expert")
+      ? role && !baseName.includes(role)
+        ? `${baseName} · ${role}`
+        : baseName
       : String(
           (t.moderator.name || "Moderator") +
             (typeof r?.kind === "string" ? " · " + r.kind : ""),
         );
     subByThread.set(tid, {
       threadId: tid,
-      label,
+      label: label.slice(0, 120),
       harnessId: String(r?.harnessId || seat?.provider || ""),
       kind: isPanelist ? "panelist" : "moderator",
       status: String(r?.status || "completed"),
@@ -653,9 +657,11 @@ export function toCard(t: StoredTopic): Card {
     const tid = binding.threadId?.trim();
     if (!tid || tid === council_thread_id || subByThread.has(tid)) continue;
     const seat = panelists.find((p) => p.id === pid);
+    const baseName = seat?.name || pid;
+    const label = seat?.role ? `${baseName} · ${seat.role}` : baseName;
     subByThread.set(tid, {
       threadId: tid,
-      label: seat?.name || pid,
+      label: label.slice(0, 120),
       harnessId: binding.harnessId,
       kind: "panelist",
       status: "completed",

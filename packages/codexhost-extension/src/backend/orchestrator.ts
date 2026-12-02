@@ -505,6 +505,16 @@ function makeRun(tid: string, kind: RunKind, cfg: Config): Run {
 }
 const THINKING_ERROR_PATTERN =
   /thought_level|thinkingOptionId|thinking.*(?:unsupported|unavailable|invalid)|(?:unsupported|unavailable|invalid).*thinking/i;
+const THREAD_REPLACE_PATTERN =
+  /not.?found|unknown.*thread|context.?length|token.?limit|too.?long|max.?tokens|404\b/i;
+function localizedModeratorKind(kind: RunKind, locale: Locale): string {
+  const l = (en: string, zh: string) => translate(locale, en, zh);
+  if (kind === "plan") return l("Agenda plan", "议程规划");
+  if (kind === "synthesis") return l("Synthesis", "子议题综述");
+  if (kind === "agenda_conclusion") return l("Agenda conclusion", "议程结论");
+  if (kind === "report") return l("Final report", "总报告");
+  return l("Moderator", "主持人");
+}
 function effectiveAutoMode(s: State): AutoMode {
   if (
     s.auto_mode === "off" ||
@@ -610,6 +620,12 @@ export class Orchestrator {
           r.status === "queued" &&
           r.panelistId &&
           runs.find((other) => other.panelistId === r.panelistId)?.id !== r.id
+        )
+          continue;
+        if (
+          r.status === "queued" &&
+          r.kind !== "panelist" &&
+          runs.find((other) => other.kind !== "panelist")?.id !== r.id
         )
           continue;
         if (r.status === "queued" && this.harnessStaggerMs > 0) {
@@ -913,13 +929,20 @@ export class Orchestrator {
           )
             c.patch("sub_agenda", r.subAgendaId!, { status: "in_progress" });
         }
-        const thread =
+        const reusePanelistThread =
+          r.kind === "panelist" &&
           r.panelistId &&
           s.panelist_threads[r.panelistId] &&
-          sameAssignment(s.panelist_threads[r.panelistId], r) &&
-          ["critique", "rebuttal"].includes(r.roundType ?? "")
-            ? s.panelist_threads[r.panelistId]?.threadId
+          sameAssignment(s.panelist_threads[r.panelistId], r)
+            ? s.panelist_threads[r.panelistId]?.threadId || null
             : null;
+        const reuseModeratorThread =
+          r.kind !== "panelist" &&
+          (s.council_thread_id || s.moderator_config?.threadId) &&
+          (!s.moderator_config || sameAssignment(s.moderator_config, r))
+            ? (s.moderator_config?.threadId || s.council_thread_id || null)
+            : null;
+        const thread = reusePanelistThread || reuseModeratorThread;
         const parentThreadId =
           s.council_thread_id || s.moderator_config?.threadId || undefined;
         let taskName: string;
@@ -931,11 +954,17 @@ export class Orchestrator {
             r.panelistId ||
             "Expert";
           const role = r.attribution?.role || seat?.role || "";
-          taskName = (role ? name + " · " + role : name).slice(0, 120);
+          taskName = (
+            role ? name + " · " + role : name + " · " + c.tree.title
+          ).slice(0, 120);
         } else if (!parentThreadId) {
           taskName = c.tree.title.slice(0, 120);
         } else {
-          taskName = (r.kind + " · " + c.tree.title).slice(0, 120);
+          taskName = (
+            localizedModeratorKind(r.kind, r.locale ?? "en") +
+            " · " +
+            c.tree.title
+          ).slice(0, 120);
         }
         return {
           r: { ...r },
@@ -963,38 +992,101 @@ export class Orchestrator {
         return await this.end(tid, rid, "cancelled", "Cancelled by user");
       }
       if (!r.threadId) {
-        let receipt: { threadId: string; turnId?: string };
+        let receipt: { threadId: string; turnId?: string } | undefined;
         let clearedStaleParent = false;
         let downgradedThinking = false;
         if (thread) {
-          const before = await this.bridge.readThread(thread);
-          if (
-            !completedStatus(before.status) &&
-            !interrupted(before.status) &&
-            before.status !== "failed"
-          )
-            throw Error("Panelist Thread is busy");
-          await this.edit(tid, rid, (c, r) =>
-            update(c, r, {
-              threadId: thread,
-              continuing: true,
-              previousTurnId: before.turn?.turnId ?? "",
-            }),
-          );
+          let before: ThreadSnapshot | null = null;
+          let fallbackToFresh = false;
           try {
-            receipt = await this.bridge.sendThread(thread, task!);
+            before = await this.bridge.readThread(thread);
           } catch (e) {
             if (e instanceof HostError && e.transient) {
-              await this.activity(
-                tid,
-                rid,
-                "Checking whether Host accepted the turn",
-              );
+              await this.activity(tid, rid, e.message);
               return;
             }
-            throw e;
+            if (
+              e instanceof HostError &&
+              THREAD_REPLACE_PATTERN.test(e.message)
+            ) {
+              fallbackToFresh = true;
+            } else {
+              throw e;
+            }
           }
-        } else {
+          if (before && !fallbackToFresh) {
+            if (
+              !completedStatus(before.status) &&
+              !interrupted(before.status) &&
+              before.status !== "failed"
+            ) {
+              if (Date.now() - Date.parse(r.startedAt) > 60_000)
+                throw Error("Panelist Thread is busy");
+              const delayMs = Math.min(1500, Math.max(80, this.interval));
+              await this.edit(tid, rid, (c, run) => {
+                if (!live(run) || run.cancelRequested) return;
+                update(c, run, {
+                  status: "queued",
+                  nextAttemptAt: Date.now() + delayMs,
+                });
+              });
+              this.scheduleDeferredTick(delayMs + 25);
+              return;
+            }
+            await this.edit(tid, rid, (c, r) =>
+              update(c, r, {
+                threadId: thread,
+                continuing: true,
+                previousTurnId: before!.turn?.turnId ?? "",
+              }),
+            );
+            try {
+              receipt = await this.bridge.sendThread(thread, task!, {
+                watch: false,
+              });
+            } catch (e) {
+              if (e instanceof HostError && e.transient) {
+                await this.activity(
+                  tid,
+                  rid,
+                  "Checking whether Host accepted the turn",
+                );
+                return;
+              }
+              if (
+                e instanceof HostError &&
+                THREAD_REPLACE_PATTERN.test(e.message)
+              ) {
+                fallbackToFresh = true;
+                await this.edit(tid, rid, (c, run, s) => {
+                  update(c, run, {
+                    threadId: null,
+                    continuing: false,
+                    previousTurnId: undefined,
+                  });
+                  if (
+                    run.panelistId &&
+                    s.panelist_threads[run.panelistId]?.threadId === thread
+                  ) {
+                    s.panelist_threads[run.panelistId].threadId = null;
+                  }
+                  if (
+                    run.kind !== "panelist" &&
+                    s.moderator_config?.threadId === thread
+                  ) {
+                    s.moderator_config.threadId = null;
+                  }
+                });
+              } else {
+                throw e;
+              }
+            }
+          }
+          if (fallbackToFresh) {
+            receipt = undefined;
+          }
+        }
+        if (!receipt) {
           const baseRequestId = r.emptyRetries
             ? `${r.id}-r${r.emptyRetries}`
             : r.id;
@@ -1087,6 +1179,13 @@ export class Orchestrator {
             s.council_thread_id = receipt.threadId;
             if (s.moderator_config) {
               s.moderator_config.threadId = receipt.threadId;
+            } else {
+              s.moderator_config = {
+                threadId: receipt.threadId,
+                harnessId: r.harnessId,
+                model: r.model,
+                thinking: r.thinking,
+              };
             }
           }
           if (
@@ -1153,11 +1252,18 @@ export class Orchestrator {
           view.result?.message || "Thread failed",
         );
       if (!completedStatus(view.status)) {
-        await this.activity(
-          tid,
-          rid,
-          view.progress?.at(-1)?.text || "Thread " + view.status,
-        );
+        const rawProgress = view.progress?.at(-1)?.text?.trim() || "";
+        const progressMsg =
+          !rawProgress
+            ? "Thread " + view.status
+            : /^\s*[\[{]/.test(rawProgress)
+              ? translate(
+                  r.locale ?? "en",
+                  "Generating structured output…",
+                  "正在生成结构化输出…",
+                )
+              : rawProgress;
+        await this.activity(tid, rid, progressMsg);
         return;
       }
       let output = view.result?.text;
@@ -1427,6 +1533,7 @@ export class Orchestrator {
         status: "completed",
         finishedAt: now(),
         nextAttemptAt: undefined,
+        progressText: undefined,
       });
       if (r.kind === "panelist") progress(c, r.subAgendaId!);
       return { harnessId: r.harnessId, locale: r.locale ?? "en" };

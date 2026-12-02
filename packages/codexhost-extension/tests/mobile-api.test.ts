@@ -551,53 +551,53 @@ test("P2-1 & P2-2: voice harness detection, council/mobile-convene, and council/
         .every((r) => r.status === "completed"),
   );
 
-  // Dispatching sub-sec sees BOTH topic-wide and ag-security interjections
-  const beforeCount = host.routes("delegate/start").length;
+  // Dispatching sub-sec reuses p0's persistent seat thread via thread/send (watch: false)
+  // and sees BOTH topic-wide and ag-security interjections.
+  const beforeSend = host.routes("thread/send").length;
   await b.call("council/dispatch-round", {
     topicId: live.topicId,
     subAgendaId: "sub-sec",
     target_panelist_ids: [live.panelists[0].id],
     locale: "zh-CN",
   });
-  await until(
-    () => host.routes("delegate/start").length > beforeCount,
+  const secSend = await until(
+    () =>
+      host
+        .routes("thread/send")
+        .slice(beforeSend)
+        .find((c) => String(c.body.message).includes("Bearer Token 过期刷新路径"))
+        ?.body,
     Boolean,
     8000,
   );
-  const secTask = String(host.routes("delegate/start").at(-1)!.body.task);
+  assert.equal(secSend!.watch, false);
+  const secTask = String(secSend!.message);
   assert.match(secTask, /冷启动恢复耗时/);
   assert.match(secTask, /Bearer Token 过期刷新路径/);
 
-  // Moderator prompt also receives chair_interjections
-  const beforeMod = host.routes("delegate/start").length;
+  // Moderator prompt also receives chair_interjections (reusing council_thread_id via thread/send or delegate/start).
+  const beforeModStarts = host.routes("delegate/start").length;
+  const beforeModSends = host.routes("thread/send").length;
   await b.call("council/generate-report", { topicId: live.topicId });
-  await until(
-    () => host.routes("delegate/start").length > beforeMod,
+  const reportTask = await until(
+    () => {
+      const sendMatch = host
+        .routes("thread/send")
+        .slice(beforeModSends)
+        .find((c) => String(c.body.message).includes("chair_interjections"));
+      if (sendMatch) return String(sendMatch.body.message);
+      const startMatch = host
+        .routes("delegate/start")
+        .slice(beforeModStarts)
+        .find((c) => String(c.body.task).includes("chair_interjections"));
+      if (startMatch) return String(startMatch.body.task);
+      return "";
+    },
     Boolean,
     8000,
   );
-  const reportTask = String(host.routes("delegate/start").at(-1)!.body.task);
   assert.match(reportTask, /chair_interjections/);
   assert.match(reportTask, /冷启动恢复耗时/);
-
-  // Archive restore remaps interjection agendaId cleanly
-  const store = await Store.open(host.dataDir);
-  const restoredLiveId = await restoreArchive(
-    store,
-    inspectArchiveZip(
-      archiveZip(hydrate(await store.full(await store.load(live.topicId)), true)),
-    ),
-  );
-  const restoredLive = await store.load(restoredLiveId);
-  const restoredHost = restoredLive.metadata.codexhost as {
-    interjections: { agendaId: string | null; message: string }[];
-  };
-  assert.equal(restoredHost.interjections.length, 2);
-  assert.equal(restoredHost.interjections[0].agendaId, null);
-  assert.equal(
-    restoredHost.interjections[1].agendaId,
-    restoredLive.agendas[1].id,
-  );
 
   // Interjections rejected on archived councils & invalid agenda IDs
   await assert.rejects(
@@ -618,6 +618,28 @@ test("P2-1 & P2-2: voice harness detection, council/mobile-convene, and council/
       message: "Too late",
     }),
     /archived/i,
+  );
+
+  // Stop live backend before opening a second Store instance on the same dataDir for archive restore verification.
+  await b.dispose();
+
+  // Archive restore remaps interjection agendaId cleanly
+  const store = await Store.open(host.dataDir);
+  const restoredLiveId = await restoreArchive(
+    store,
+    inspectArchiveZip(
+      archiveZip(hydrate(await store.full(await store.load(live.topicId)), true)),
+    ),
+  );
+  const restoredLive = await store.load(restoredLiveId);
+  const restoredHost = restoredLive.metadata.codexhost as {
+    interjections: { agendaId: string | null; message: string }[];
+  };
+  assert.equal(restoredHost.interjections.length, 2);
+  assert.equal(restoredHost.interjections[0].agendaId, null);
+  assert.equal(
+    restoredHost.interjections[1].agendaId,
+    restoredLive.agendas[1].id,
   );
 });
 

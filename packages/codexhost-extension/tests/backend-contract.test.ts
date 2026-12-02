@@ -295,10 +295,16 @@ test("built entry registers and exercises every RPC, including delegation, archi
       target_panelist_ids: ["p1"],
     });
     const runId = round.runs[0].id;
-    await until(
-      () => call("council/runs", p),
-      (rs) => !!rs[0]?.threadId,
-    );
+    const startedRun = (
+      await until(
+        () => call("council/runs", p),
+        (rs) => !!rs[0]?.threadId,
+      )
+    )[0];
+    const resolvedTitles = await call("codexhost/thread-titles", {
+      threadIds: [startedRun.threadId],
+    });
+    assert.ok(resolvedTitles.titles[startedRun.threadId]);
     await call("council/cancel-run", { ...p, runId });
     await until(
       () => call("council/runs", p),

@@ -810,3 +810,241 @@ test("P1-5 & P0-3 UI: Overview shows persistent failure alert with Retry, Skip s
     dispose();
   }
 });
+
+test("v1.7.1 UI: Final reports and Expert roster hide raw run dumps, render inline report, and collapse resolved failures", async (t) => {
+  dom(t);
+  const h = mockUI(),
+    root = document.createElement("div");
+  document.body.append(root);
+  const c = councilFixture();
+  c.patch("sub_agenda", "s", {
+    status: "completed",
+    synthesis_summary: "Consensus reached.",
+  });
+  c.patch("sub_agenda", "s2", {
+    status: "completed",
+    synthesis_summary: "Comparison done.",
+  });
+  c.patch("agenda", "a", {
+    status: "completed",
+    conclusion_summary: "Agenda done.",
+  });
+  const finalRep = c.create(
+    "report",
+    {
+      title: "Final Synthesis Report",
+      markdown_content: [
+        "# Executive Verdict",
+        "",
+        "采用**“合规架构”**方案。",
+        "",
+        "| Track | Status |",
+        "| --- | --- |",
+        "| Core | Ready |",
+        "",
+        "```mermaid",
+        "flowchart LR",
+        "  A[Control] --> B[Data]",
+        "```",
+      ].join("\n"),
+    },
+    "study",
+  );
+  c.patch("topic", "study", {
+    status: "completed",
+    executive_summary: "All agendas finished.",
+  });
+  const completedTopic = hydrate(c.tree);
+  const topicRuns = [
+    {
+      id: "plan-done",
+      kind: "plan" as const,
+      topicId: "study",
+      threadId: "t-plan",
+      harnessId: "antigravity",
+      model: { id: "gemini-4-neon" },
+      thinking: "xhigh",
+      status: "completed" as const,
+      startedAt: "now",
+      updatedAt: "now",
+      progressText: '{"subtitle":"raw truncated json that must not leak',
+    },
+    {
+      id: "panel-done",
+      kind: "panelist" as const,
+      topicId: "study",
+      agendaId: "a",
+      subAgendaId: "s",
+      dispatchId: "d1",
+      panelistId: "p1",
+      threadId: "t-p1",
+      harnessId: "antigravity",
+      model: { id: "gemini-4-neon" },
+      thinking: "xhigh",
+      roundNumber: 1,
+      roundType: "opening" as const,
+      status: "completed" as const,
+      startedAt: "now",
+      updatedAt: "now",
+      progressText: "### 摘要\n\n**独立评估结论**：原始未渲染片段",
+    },
+    {
+      id: "panel-old-fail",
+      kind: "panelist" as const,
+      topicId: "study",
+      agendaId: "a",
+      subAgendaId: "s",
+      dispatchId: "d1",
+      panelistId: "p2",
+      attribution: {
+        panelist_name: "CodeBuddy",
+        role: "Analyst",
+        provider: "codebuddy",
+        model: "kimi-k3.1-pro",
+        reasoning_effort: "XHigh",
+        subscription: "",
+      },
+      threadId: null,
+      harnessId: "codebuddy",
+      model: { id: "kimi-k3.1-pro" },
+      thinking: "xhigh",
+      roundNumber: 1,
+      roundType: "opening" as const,
+      status: "failed" as const,
+      startedAt: "now",
+      updatedAt: "now",
+      error: "CodexHost HTTP 400 — CodeBuddy: Unavailable CodeBuddy thought_level selection",
+    },
+  ];
+  const normal = h.api.backend.invoke.bind(h.api.backend);
+  const api = {
+    ...h.api,
+    backend: {
+      invoke: async (name: string, p: any) => {
+        if (name === "althing/topics/get")
+          return p.summaryOnly ? topicSummary(c.tree) : completedTopic;
+        if (name === "althing/council/runs") return topicRuns;
+        if (name === "althing/reports/get") return c.get("report", finalRep.id);
+        return normal(name, p);
+      },
+    },
+  };
+  const dispose = await mount(root, api);
+  try {
+    const ui = await eventually(() => query(root));
+    fireEvent.click(
+      await eventually(
+        () => ui.getAllByRole("button", { name: "Enter council" })[0],
+      ),
+    );
+    await eventually(() => ui.getByRole("heading", { name: "Executive summary" }));
+    const shadow = root.firstElementChild!.shadowRoot!;
+
+    // 1. Resolved/completed failure is NOT shown as a prominent top role="alert" red banner!
+    assert.equal(ui.queryByRole("alert"), null);
+    const historyFold = shadow.querySelector(
+      "details.failure-history-fold",
+    ) as HTMLDetailsElement;
+    assert.ok(historyFold, "expected collapsible historical failure drawer");
+    assert.equal(historyFold.open, false);
+    assert.match(historyFold.textContent || "", /Unavailable CodeBuddy thought_level selection/);
+
+    // 2. Runs drawer on completed Overview is collapsed by default and hides raw JSON / raw Markdown
+    const runsDrawer = shadow.querySelector(
+      "details.runs-drawer",
+    ) as HTMLDetailsElement;
+    assert.ok(runsDrawer);
+    assert.equal(runsDrawer.open, false);
+    assert.ok(!(runsDrawer.textContent || "").includes('{"subtitle"'));
+    assert.ok(!(runsDrawer.textContent || "").includes("### 摘要"));
+
+    // 3. Expert roster tab shows ONLY roster (no delegated runs dump, no duplicate Reports panel)
+    fireEvent.click(ui.getByRole("button", { name: "Expert roster" }));
+    await eventually(
+      () =>
+        shadow
+          .querySelector('button[aria-current="page"]')
+          ?.textContent?.includes("Expert roster") &&
+        shadow.querySelector("table.roster-table"),
+    );
+    assert.equal(shadow.querySelectorAll(".run-card").length, 0);
+    assert.equal(ui.queryByRole("heading", { name: "Reports" }), null);
+
+    // 4. Final reports tab hides delegated runs and renders the final report inline (CJK bold, table, Mermaid SVG)
+    fireEvent.click(ui.getByRole("button", { name: "Final reports" }));
+    const article = await eventually(() =>
+      shadow.querySelector("article.final-report-article"),
+    );
+    assert.equal(shadow.querySelectorAll(".run-card").length, 0);
+    assert.ok(article.querySelector("strong")?.textContent?.includes("合规架构"));
+    assert.ok(article.querySelector("table"));
+    assert.ok(article.querySelector("figure.mermaid-diagram svg"));
+    assert.ok(
+      ui.getByRole("button", { name: "Final Synthesis Report · v1" }),
+    );
+  } finally {
+    dispose();
+  }
+});
+
+test("v1.7.1 UI: in-progress sub-agenda that continued to Round 2 collapses Round 1 failure instead of top red banner", async (t) => {
+  dom(t);
+  const h = mockUI(),
+    root = document.createElement("div");
+  document.body.append(root);
+  const c = councilFixture();
+  c.create("dispatch", { ...dispatch, id: "d1", round_number: 1, round_type: "opening" }, "s");
+  c.create("dispatch", { ...dispatch, id: "d2", round_number: 2, round_type: "critique" }, "s");
+  c.patch("topic", "study", { status: "in_progress" });
+  const topicRuns = [
+    {
+      id: "r1-fail",
+      kind: "panelist" as const,
+      topicId: "study",
+      agendaId: "a",
+      subAgendaId: "s",
+      dispatchId: "d1",
+      panelistId: "p1",
+      threadId: null,
+      harnessId: "codebuddy",
+      model: { id: "kimi-k3.1-pro" },
+      thinking: "",
+      roundNumber: 1,
+      roundType: "opening" as const,
+      status: "failed" as const,
+      startedAt: "now",
+      updatedAt: "now",
+      error: "External Turn failed (phase=execute, code=nativeFailure)",
+    },
+  ];
+  const normal = h.api.backend.invoke.bind(h.api.backend);
+  const api = {
+    ...h.api,
+    backend: {
+      invoke: async (name: string, p: any) => {
+        if (name === "althing/topics/get") return topicSummary(c.tree);
+        if (name === "althing/council/runs") return topicRuns;
+        return normal(name, p);
+      },
+    },
+  };
+  const dispose = await mount(root, api);
+  try {
+    const ui = await eventually(() => query(root));
+    fireEvent.click(
+      await eventually(
+        () => ui.getAllByRole("button", { name: "Enter council" })[0],
+      ),
+    );
+    await eventually(() => ui.getByRole("heading", { name: "Agenda progress" }));
+    const shadow = root.firstElementChild!.shadowRoot!;
+    assert.equal(ui.queryByRole("alert"), null);
+    const fold = shadow.querySelector(
+      "details.failure-history-fold",
+    ) as HTMLDetailsElement;
+    assert.ok(fold);
+    assert.equal(fold.open, false);
+  } finally {
+    dispose();
+  }
+});

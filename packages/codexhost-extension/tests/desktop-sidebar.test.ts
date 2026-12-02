@@ -823,3 +823,200 @@ test("Compact icon rail uses icon+badge only, swaps council main thread icon to 
     undefined,
   );
 });
+
+test("v1.7.1 Desktop: marks council sub-agents read by default and restores unnamed codex sub-thread titles via CSS attributes without mutating Host DOM", async (t) => {
+  dom(t);
+  document.documentElement.lang = "zh-CN";
+  const h = mockUI();
+  const original = h.api.backend.invoke.bind(h.api.backend);
+  const baseCards = (await original(
+    "althing/topics/list",
+  )) as import("../src/frontend/types").Card[];
+  const items: typeof baseCards = [
+    {
+      ...baseCards[0],
+      id: "council-data",
+      title: "数据收集架构评审",
+      status: "completed",
+      activeRunCount: 0,
+      progress_pct: 100,
+      projectCwd: "/projects/study",
+      projectLabel: "Study",
+      council_thread_id: "thr-main-data",
+      sub_threads: [],
+    },
+  ];
+  const titleRequests: string[][] = [];
+  const markedRead: string[] = [];
+  const backend = {
+    invoke: async (method: string, p: any) => {
+      if (method === "althing/topics/list") return items;
+      if (method === "althing/codexhost/projects") {
+        return {
+          projects: [{ cwd: "/projects/study", name: "Study" }],
+          total: 1,
+          nextOffset: null,
+        };
+      }
+      if (method === "althing/codexhost/threads") {
+        return {
+          threads: [{ threadId: "thr-main-data", cwd: "/projects/study" }],
+        };
+      }
+      if (method === "althing/codexhost/thread-titles") {
+        titleRequests.push(p.threadIds);
+        return {
+          titles: {
+            "thr-codex-unnamed-1": "Codex (替补 CodeBuddy) · A4.3 法务红队评审",
+            "thr-codex-placeholder-2": "Codex · 数据合规专家",
+          },
+        };
+      }
+      if (method === "althing/events/since")
+        return { cursor: 0, events: [], activeRunCount: 0, runs: [] };
+      return original(method, p);
+    },
+  };
+
+  document.body.innerHTML = `
+    <aside>
+      <div data-app-action-sidebar-scroll>
+        <section id="proj-study">
+          <div id="study-header" data-sidebar-cycle-item role="button" aria-expanded="true">
+            <svg></svg><span>Study</span>
+          </div>
+          <div role="list">
+            <div role="listitem" id="li-main">
+              <div id="row-main" data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:thr-main-data">
+                <span data-codexhost-sidebar-agent-icon="codex"><svg></svg></span>
+                <div data-thread-title-trigger><span data-thread-title>数据收集架构评审</span></div>
+              </div>
+              <div data-codexhost-sidebar-tree-children>
+                <div id="row-unnamed-1" data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:thr-codex-unnamed-1">
+                  <span data-codexhost-sidebar-agent-icon="codex"><svg></svg></span>
+                  <span id="title-unnamed-1" data-thread-title></span>
+                  <span data-unread="true"></span>
+                </div>
+                <div id="row-unnamed-2" data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:thr-codex-placeholder-2">
+                  <span data-codexhost-sidebar-agent-icon="codex"><svg></svg></span>
+                  <span id="title-unnamed-2" data-thread-title>Untitled</span>
+                </div>
+                <div id="row-named" data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:thr-named-3">
+                  <span id="title-named" data-thread-title>Grok · 竞品分析</span>
+                </div>
+              </div>
+            </div>
+            <div role="listitem">
+              <div id="row-other" data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:thr-unrelated">
+                <span id="title-other" data-thread-title></span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </aside>
+  `;
+
+  const code = await readFile(
+    new URL("../dist/desktop/index.js", import.meta.url),
+    "utf8",
+  );
+  let definition: any;
+  new Script("(function(define){" + code + "\n})").runInThisContext()(
+    (d: any) => {
+      definition = d;
+    },
+  );
+  const { locale, onLocaleChange, ...desktopApi } = h.api;
+  const dispose = definition.activate({
+    ...desktopApi,
+    backend,
+    assets: { readDataUrl: h.api.assets.readDataUrl },
+    dom: {
+      mount: (
+        e: Element,
+        p: Element,
+        key: "prepend" | "append" | "before" | "after" = "append",
+      ) => p[key](e),
+    },
+    sidebar: {
+      observeRows: (fn: Function) => {
+        fn([
+          { threadId: "thr-main-data", isLocal: true, element: document.querySelector("#row-main") },
+          { threadId: "thr-codex-unnamed-1", isLocal: true, element: document.querySelector("#row-unnamed-1") },
+          { threadId: "thr-codex-placeholder-2", isLocal: true, element: document.querySelector("#row-unnamed-2") },
+          { threadId: "thr-named-3", isLocal: true, element: document.querySelector("#row-named") },
+          { threadId: "thr-unrelated", isLocal: true, element: document.querySelector("#row-other") },
+        ]);
+        return () => {};
+      },
+    },
+    threads: {
+      markRead: (id: string) => {
+        markedRead.push(id);
+      },
+    },
+    navigate: { openThread: async () => {} },
+    track: () => {},
+  });
+
+  try {
+    const title1 = document.querySelector<HTMLElement>("#title-unnamed-1")!;
+    const title2 = document.querySelector<HTMLElement>("#title-unnamed-2")!;
+    const titleNamed = document.querySelector<HTMLElement>("#title-named")!;
+    const titleOther = document.querySelector<HTMLElement>("#title-other")!;
+
+    // 1. All 3 council sub-agent rows (even historical ones not in sub_threads) are marked read by default.
+    await eventually(
+      () =>
+        document.querySelector<HTMLElement>("#row-unnamed-1")?.dataset
+          .althingCouncilSubthread === "true" &&
+        document.querySelector<HTMLElement>("#row-named")?.dataset
+          .althingCouncilSubthread === "true",
+    );
+    assert.equal(
+      document.querySelector<HTMLElement>("#row-other")!.dataset
+        .althingCouncilSubthread,
+      undefined,
+    );
+    assert.deepEqual(markedRead.sort(), [
+      "thr-codex-placeholder-2",
+      "thr-codex-unnamed-1",
+      "thr-named-3",
+    ]);
+
+    // 2. Batched RPC resolves exact titles from thread/read and applies them via CSS data attributes ONLY (zero child mutation!).
+    await eventually(
+      () =>
+        title1.dataset.althingFallbackTitle ===
+          "Codex (替补 CodeBuddy) · A4.3 法务红队评审" &&
+        title2.dataset.althingFallbackTitle === "Codex · 数据合规专家",
+    );
+    assert.equal(title1.dataset.althingEmptyTitle, "empty");
+    assert.equal(title2.dataset.althingEmptyTitle, "placeholder");
+    assert.equal(title1.textContent, "");
+    assert.equal(title2.textContent, "Untitled");
+    assert.equal(titleNamed.dataset.althingFallbackTitle, undefined);
+    assert.equal(titleOther.dataset.althingFallbackTitle, undefined);
+    assert.ok(titleRequests.length >= 1);
+  } finally {
+    dispose();
+  }
+
+  // 3. Cleanup removes all subthread & fallback title attributes cleanly.
+  assert.equal(
+    document.querySelector<HTMLElement>("#row-unnamed-1")!.dataset
+      .althingCouncilSubthread,
+    undefined,
+  );
+  assert.equal(
+    document.querySelector<HTMLElement>("#title-unnamed-1")!.dataset
+      .althingFallbackTitle,
+    undefined,
+  );
+  assert.equal(
+    document.querySelector<HTMLElement>("#title-unnamed-1")!.dataset
+      .althingEmptyTitle,
+    undefined,
+  );
+});

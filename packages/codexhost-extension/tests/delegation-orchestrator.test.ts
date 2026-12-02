@@ -33,7 +33,7 @@ async function setup(t: TestContext, sequential = false) {
     async finishRun(id: string, output: string) {
       const runs = await until(
         () => o.runs("study"),
-        (rs) => rs.some((r) => r.id === id && r.threadId),
+        (rs) => rs.some((r) => r.id === id && r.threadId && r.turnId),
       );
       host.finish(runs.find((r) => r.id === id)!.threadId!, output);
       const terminal = await until(
@@ -212,7 +212,10 @@ test("parallel opening, persisted progress, message fallback, thread continuatio
       const r = await o.moderate(kind, "study", params);
       const x = await until(
         () => o.runs("study"),
-        (rs) => !!rs.find((v) => v.id === r.id)?.threadId,
+        (rs) => {
+          const run = rs.find((v) => v.id === r.id);
+          return Boolean(run?.threadId && run?.turnId);
+        },
       );
       host.finish(x.find((v) => v.id === r.id)!.threadId!, body);
       await wait(r.id, "completed");
@@ -266,7 +269,10 @@ test("sequential order, failure, cancellation and retry preserve a single outsta
     await assert.rejects(o.retry("study", runs[0].id));
     const live = await until(
       () => o.runs("study"),
-      (rs) => !!rs.find((x) => x.id === r.id)?.threadId,
+      (rs) => {
+        const run = rs.find((x) => x.id === r.id);
+        return Boolean(run?.threadId && run?.turnId);
+      },
     );
     host.finish(live.find((x) => x.id === r.id)!.threadId!, answer);
     await wait(r.id, "completed");
@@ -651,7 +657,10 @@ test("council links child expert and secondary moderator runs under council_thre
         {
           id: "ag-tree",
           title: "Hierarchy",
-          sub_agendas: [{ id: "sub-tree", title: "Sub-thread check" }],
+          sub_agendas: [
+            { id: "sub-tree", title: "Sub-thread check" },
+            { id: "sub-tree-2", title: "Cross-sub-agenda reuse check" },
+          ],
         },
       ],
     }),
@@ -663,12 +672,15 @@ test("council links child expert and secondary moderator runs under council_thre
   assert.equal(planStart.taskName, fixture.title);
   const mainThreadId = planDone.threadId!;
 
-  // 2. Panelist runs delegate with parentThreadId = mainThreadId & watch = false!
+  // 2. First sub-agenda opening delegates 1 persistent child thread per expert seat (parentThreadId = mainThreadId, watch = false).
   const { runs } = await o.dispatchRound("study", "sub-tree", {});
   const started = await until(
     () => o.runs("study"),
     (rs) =>
-      runs.every((run) => Boolean(rs.find((x) => x.id === run.id)?.threadId)),
+      runs.every((run) => {
+        const x = rs.find((v) => v.id === run.id);
+        return Boolean(x?.threadId && x?.turnId);
+      }),
   );
   const childStarts = host.routes("delegate/start").slice(1);
   assert.equal(childStarts.length, 2);
@@ -697,12 +709,42 @@ test("council links child expert and secondary moderator runs under council_thre
       runs.every((run) => rs.find((x) => x.id === run.id)?.status === "completed"),
   );
 
-  // 4. Subsequent moderator run (report) also folds under mainThreadId.
+  // 4. Second sub-agenda opening REUSES those exact 2 persistent seat threads via thread/send (watch: false) — ZERO new threads!
+  const beforeSub2Starts = host.routes("delegate/start").length;
+  const sub2 = await o.dispatchRound("study", "sub-tree-2", {});
+  const startedSub2 = await until(
+    () => o.runs("study"),
+    (rs) =>
+      sub2.runs.every((run) => {
+        const x = rs.find((v) => v.id === run.id);
+        return Boolean(x?.threadId && x?.turnId);
+      }),
+  );
+  assert.equal(host.routes("delegate/start").length, beforeSub2Starts);
+  const sub2Sends = host.routes("thread/send");
+  assert.equal(sub2Sends.length, 2);
+  assert.ok(sub2Sends.every((s) => s.body.watch === false));
+  for (const run of sub2.runs) {
+    const tid = startedSub2.find((x) => x.id === run.id)!.threadId!;
+    host.finish(tid, answer);
+  }
+  await until(
+    () => o.runs("study"),
+    (rs) =>
+      sub2.runs.every((run) => rs.find((x) => x.id === run.id)?.status === "completed"),
+  );
+
+  // 5. Subsequent moderator run (report) REUSES mainThreadId via thread/send (watch: false) instead of spawning extra threads!
+  const beforeModStarts = host.routes("delegate/start").length;
   const rep = await o.moderate("report", "study", {});
-  await finishRun(rep.id, "# Final Report\n\nSummary.");
-  const repStart = host.routes("delegate/start").at(-1)!.body;
-  assert.equal(repStart.parentThreadId, mainThreadId);
-  assert.equal(repStart.watch, false);
+  const repDone = await finishRun(rep.id, "# Final Report\n\nSummary.");
+  assert.equal(repDone.threadId, mainThreadId);
+  assert.equal(host.routes("delegate/start").length, beforeModStarts);
+  const repSend = host.routes("thread/send").at(-1)!.body;
+  assert.equal(repSend.threadId, mainThreadId);
+  assert.equal(repSend.watch, false);
+  // Entire council with 2 sub-agendas + plan + report uses ONLY 1 main + 2 expert threads = 3 threads total!
+  assert.equal(host.threads.size, 3);
 });
 
 test("P0-2: HTTP 400 unsupported thought_level automatically downgrades to Auto and clears seat thinking", async (t) => {
@@ -843,7 +885,10 @@ test("P0-3: retry reloads updated panelist_threads and synthesis supports allowF
   const started2 = await until(
     () => o.runs("study"),
     (rs) =>
-      round2.runs.every((run) => Boolean(rs.find((x) => x.id === run.id)?.threadId)),
+      round2.runs.every((run) => {
+        const x = rs.find((v) => v.id === run.id);
+        return Boolean(x?.threadId && x?.turnId);
+      }),
   );
   const s2p1 = started2.find((x) => x.id === round2.runs[0].id)!;
   const s2p2 = started2.find((x) => x.id === round2.runs[1].id)!;
@@ -860,7 +905,10 @@ test("P0-3: retry reloads updated panelist_threads and synthesis supports allowF
   const syn2 = await o.moderate("synthesis", "study", { subAgendaId: "s2" });
   const syn2Live = await until(
     () => o.runs("study"),
-    (rs) => Boolean(rs.find((x) => x.id === syn2.id)?.threadId),
+    (rs) => {
+      const x = rs.find((v) => v.id === syn2.id);
+      return Boolean(x?.threadId && x?.turnId);
+    },
   );
   host.finish(
     syn2Live.find((x) => x.id === syn2.id)!.threadId!,
@@ -903,17 +951,22 @@ test("P0-1: full_council mode auto-advances plan -> parallel roots -> critique -
   t.after(() => o.dispose());
   await o.resume();
 
-  // Auto-respond to every delegated thread based on task prompt — zero manual intervention!
+  // Auto-respond to every delegated thread based on latest turn prompt (thread/send or delegate/start) — zero manual intervention!
   const responded = new Set<string>();
   const responder = setInterval(() => {
     for (const [tid, thread] of host.threads) {
       if (thread.status !== "running") continue;
       const key = `${tid}:${thread.turnId}`;
       if (responded.has(key)) continue;
+      const latestSend = host
+        .routes("thread/send")
+        .findLast((c) => c.body.threadId === tid);
       const startCall = host
         .routes("delegate/start")
         .find((_, idx) => `thr-${idx + 1}` === tid);
-      const task = String(startCall?.body.task ?? "");
+      const task = String(
+        latestSend ? latestSend.body.message : (startCall?.body.task ?? ""),
+      );
       responded.add(key);
       if (task.includes("Its agendas field is a non-empty array")) {
         host.finish(
@@ -990,6 +1043,48 @@ test("P0-1: full_council mode auto-advances plan -> parallel roots -> critique -
     assert.ok(sub.synthesis_summary);
   }
   assert.equal(doneTopic.reports.length, 3); // 2 agenda reports + 1 final report
+  // v1.7.1: Entire 2-agenda / 3-sub-agenda / 2-round / 3-synthesis / 2-conclusion / 1-report council
+  // runs inside ONLY 1 main council thread + 2 persistent expert child threads = 3 threads total!
+  assert.equal(host.threads.size, 3);
+});
+
+test("v1.7.1: stale or deleted reused seat thread falls back transparently to a fresh child thread", async (t) => {
+  const { o, host, finishRun } = await setup(t);
+  t.after(() => o.dispose());
+  const plan = await o.moderate("plan", "study", {});
+  const planDone = await finishRun(
+    plan.id,
+    JSON.stringify({
+      agendas: [
+        {
+          id: "ag-fb",
+          title: "Fallback",
+          sub_agendas: [
+            { id: "sa-fb-1", title: "One" },
+            { id: "sa-fb-2", title: "Two" },
+          ],
+        },
+      ],
+    }),
+  );
+  const mainId = planDone.threadId!;
+  const r1 = (
+    await o.dispatchRound("study", "sa-fb-1", { target_panelist_ids: ["p1"] })
+  ).runs[0];
+  const r1Done = await finishRun(r1.id, answer);
+  const oldP1Thread = r1Done.threadId!;
+  // Simulate the old seat thread disappearing on Host (404 on thread/read).
+  host.threads.delete(oldP1Thread);
+
+  const r2 = (
+    await o.dispatchRound("study", "sa-fb-2", { target_panelist_ids: ["p1"] })
+  ).runs[0];
+  const r2Done = await finishRun(r2.id, answer);
+  assert.equal(r2Done.status, "completed");
+  assert.ok(r2Done.threadId && r2Done.threadId !== oldP1Thread);
+  const fallbackStart = host.routes("delegate/start").at(-1)!.body;
+  assert.equal(fallbackStart.parentThreadId, mainId);
+  assert.equal(fallbackStart.watch, false);
 });
 
 test("P1-4: transient empty cold-start (totalTurns=0) auto-retries transparently and stagger spaces same-harness starts", async (t) => {

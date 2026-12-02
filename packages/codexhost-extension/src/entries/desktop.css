@@ -137,6 +137,33 @@ button[data-althing-owned="top"][data-althing-compact="true"] > small:not([hidde
   display: none !important;
 }
 
+/* Council sub-agent threads default to read state & fill missing/unnamed titles without touching Host DOM */
+[data-althing-council-subthread="true"] [data-unread],
+[data-althing-council-subthread="true"] [data-unread-dot],
+[data-althing-council-subthread="true"] [data-unread-indicator],
+[data-althing-council-subthread="true"] [data-thread-unread],
+[data-althing-council-subthread="true"] [data-codexhost-unread],
+[data-althing-council-subthread="true"] [data-codexhost-sidebar-unread],
+[data-althing-council-subthread="true"] [aria-label*="unread" i],
+[data-althing-council-subthread="true"] [aria-label*="未读"],
+[data-althing-council-subthread="true"] .unread-dot,
+[data-althing-council-subthread="true"] .unread-badge {
+  display: none !important;
+}
+[data-althing-council-subthread="true"]:not([data-active="true"]):not([aria-current]):not([aria-selected="true"]) [data-thread-title] {
+  font-weight: 400 !important;
+}
+[data-althing-empty-title="empty"]::after {
+  content: attr(data-althing-fallback-title);
+}
+[data-althing-empty-title="placeholder"] {
+  font-size: 0 !important;
+}
+[data-althing-empty-title="placeholder"]::after {
+  content: attr(data-althing-fallback-title);
+  font-size: var(--text-sm, 13px);
+}
+
 /* Project-level folded Althing group & nested collapsible council sub-agents */
 [data-althing-owned="group"] {
   margin-inline-start: 10px;
