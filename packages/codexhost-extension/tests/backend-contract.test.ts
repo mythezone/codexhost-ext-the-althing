@@ -345,6 +345,40 @@ test("built entry registers and exercises every RPC, including delegation, archi
     assert.equal(mobileConvened.status, "draft");
     assert.ok(mobileConvened.panelists.length >= 1);
     await call("topics/delete", { topicId: mobileConvened.topicId });
+    // v1.7.2: User-facing RPC creation paths transparently mint unique IDs instead of failing with Resource ID already exists.
+    const dupTopic = await call("topics/create", {
+      data: {
+        id: "study",
+        title: "Duplicate ID Council",
+        agendas: [
+          {
+            id: "a",
+            title: "Colliding Agenda",
+            sub_agendas: [
+              { id: "s", title: "Colliding Sub 1" },
+              { id: "s2", title: "Colliding Sub 2", depends_on: ["s"] },
+            ],
+          },
+        ],
+      },
+    });
+    assert.notEqual(dupTopic.id, "study");
+    assert.notEqual(dupTopic.agendas[0].id, "a");
+    assert.notEqual(dupTopic.agendas[0].sub_agendas[0].id, "s");
+    assert.deepEqual(dupTopic.agendas[0].sub_agendas[1].depends_on, [
+      dupTopic.agendas[0].sub_agendas[0].id,
+    ]);
+    const dupAgenda = await call("agendas/create", {
+      topicId: dupTopic.id,
+      data: {
+        id: "a",
+        title: "Second Colliding Agenda",
+        sub_agendas: [{ id: "s", title: "Second Colliding Sub" }],
+      },
+    });
+    assert.notEqual(dupAgenda.id, "a");
+    assert.notEqual(dupAgenda.sub_agendas[0].id, "s");
+    await call("topics/delete", { topicId: dupTopic.id });
     const since = await call("events/since", { cursor: 0 });
     assert.ok(since.activeRunCount >= 4);
     assert.ok(Array.isArray(since.runs));

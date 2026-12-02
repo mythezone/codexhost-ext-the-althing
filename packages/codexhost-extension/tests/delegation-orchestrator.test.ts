@@ -1087,6 +1087,255 @@ test("v1.7.1: stale or deleted reused seat thread falls back transparently to a 
   assert.equal(fallbackStart.watch, false);
 });
 
+test("v1.7.2: AI plan automatically remaps colliding agenda/sub-agenda IDs across topics, preserves depends_on, and omits failed_slots from plan prompt", async (t) => {
+  const host = await mockHost(t);
+  const store = await Store.open(host.dataDir);
+  // 1. Existing older topic already owns agenda-1, sub-1-1, sub-1-2, agenda-2, sub-2-1!
+  await store.transaction(null, (c) =>
+    c.create("topic", {
+      ...fixture,
+      id: "older-topic",
+      agendas: [
+        {
+          id: "agenda-1",
+          title: "Old Agenda 1",
+          sub_agendas: [
+            { id: "sub-1-1", title: "Old Sub 1.1" },
+            { id: "sub-1-2", title: "Old Sub 1.2" },
+          ],
+        },
+        {
+          id: "agenda-2",
+          title: "Old Agenda 2",
+          sub_agendas: [{ id: "sub-2-1", title: "Old Sub 2.1" }],
+        },
+      ],
+    }),
+  );
+  // 2. New topic starts planning and moderator emits the EXACT same colliding IDs + an intra-plan duplicate + an invalid ID!
+  await store.transaction(null, (c) =>
+    c.create("topic", {
+      ...fixture,
+      id: "new-topic",
+      agendas: [],
+      metadata: {
+        codexhost: {
+          project_cwd: "/projects/study",
+          project_label: "Study",
+          auto_dispatch: false,
+          auto_mode: "off",
+          runs: [
+            {
+              id: "prev-failed-plan",
+              kind: "plan",
+              topicId: "new-topic",
+              harnessId: "codex",
+              model: { id: "model" },
+              thinking: "",
+              threadId: null,
+              status: "failed",
+              error: "Old failure",
+              startedAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+          ],
+        },
+      },
+    }),
+  );
+
+  const o = new Orchestrator(store, new CodexHostBridge(host), 30);
+  try {
+    await o.resume();
+
+    const planRun = await o.moderate("plan", "new-topic", { locale: "zh-CN" });
+    const live = await until(
+      () => o.runs("new-topic"),
+      (rs) => {
+        const x = rs.find((r) => r.id === planRun.id);
+        return Boolean(x?.threadId && x?.turnId);
+      },
+    );
+    // Plan prompt must NOT include failed_slots or instruct recording failed moderator runs.
+    const planTask = String(host.routes("delegate/start").at(-1)!.body.task);
+    assert.ok(!planTask.includes('"failed_slots"'));
+    assert.ok(!planTask.includes("failed or omitted slots"));
+
+    host.finish(
+      live.find((r) => r.id === planRun.id)!.threadId!,
+      JSON.stringify({
+        agendas: [
+          {
+            id: "agenda-1",
+            title: "新议程一",
+            objective: "目标一",
+            sub_agendas: [
+              { id: "sub-1-1", title: "子议题 1.1", depends_on: [] },
+              { id: "sub-1-2", title: "子议题 1.2", depends_on: ["sub-1-1"] },
+              { id: "sub-1-2", title: "重复ID子议题", depends_on: ["sub-1-1", "nonexistent-dep"] },
+            ],
+          },
+          {
+            id: "议程 二 (非法字符)",
+            title: "新议程二",
+            objective: "目标二",
+            sub_agendas: [
+              { id: "sub-2-1", title: "子议题 2.1", depends_on: ["sub-1-1", "sub-1-2"] },
+            ],
+          },
+        ],
+      }),
+    );
+    await until(
+      () => o.runs("new-topic"),
+      (rs) => rs.find((r) => r.id === planRun.id)?.status === "completed",
+    );
+
+    const loaded = await store.serial(() => store.load("new-topic"));
+    assert.equal(loaded.agendas.length, 2);
+    const [a1, a2] = loaded.agendas;
+    assert.notEqual(a1.id, "agenda-1");
+    assert.match(a1.id, /^agenda-1-[0-9a-f]{8}$/);
+    assert.equal(a1.sub_agendas.length, 3);
+    const [s11, s12, s12Dup] = a1.sub_agendas;
+    const [s21] = a2.sub_agendas;
+    assert.notEqual(s11.id, "sub-1-1");
+    assert.notEqual(s12.id, "sub-1-2");
+    assert.notEqual(s12Dup.id, s12.id);
+    assert.notEqual(s21.id, "sub-2-1");
+    // depends_on links were cleanly remapped to the newly minted IDs and unknown dep dropped!
+    assert.deepEqual(s12.depends_on, [s11.id]);
+    assert.deepEqual(s12Dup.depends_on, [s11.id]);
+    assert.deepEqual(s21.depends_on, [s11.id, s12.id]);
+  } finally {
+    await o.dispose();
+  }
+});
+
+test("v1.7.2: Orchestrator.resume() auto-recovers a stuck council whose plan failed with Resource ID already exists and launches Round 1", async (t) => {
+  const host = await mockHost(t);
+  const store = await Store.open(host.dataDir);
+  // Older topic claims agenda-1 and sub-1-1.
+  await store.transaction(null, (c) =>
+    c.create("topic", {
+      ...fixture,
+      id: "prior-council",
+      agendas: [
+        {
+          id: "agenda-1",
+          title: "Prior Agenda",
+          sub_agendas: [{ id: "sub-1-1", title: "Prior Sub" }],
+        },
+      ],
+    }),
+  );
+  // Seed a completed moderator thread on mockHost containing the clean planned JSON with colliding IDs.
+  const planTid = "thr-completed-plan";
+  host.threads.set(planTid, {
+    threadId: planTid,
+    parentThreadId: null,
+    title: "Stuck Council",
+    turnId: "turn-1",
+    status: "completed",
+    output: JSON.stringify({
+      agendas: [
+        {
+          id: "agenda-1",
+          title: "Recovered Agenda",
+          objective: "Clean plan without retry pollution",
+          sub_agendas: [
+            { id: "sub-1-1", title: "Recovered Root", depends_on: [] },
+            { id: "sub-1-2", title: "Recovered Next", depends_on: ["sub-1-1"] },
+          ],
+        },
+      ],
+    }),
+    final: "",
+    progress: "",
+  });
+  await store.transaction(null, (c) =>
+    c.create("topic", {
+      ...fixture,
+      id: "stuck-council",
+      status: "in_progress",
+      agendas: [],
+      metadata: {
+        codexhost: {
+          project_cwd: "/projects/study",
+          project_label: "Study",
+          auto_dispatch: true,
+          auto_mode: "full_council",
+          council_thread_id: planTid,
+          moderator_config: {
+            harnessId: "codex",
+            model: { id: "model" },
+            thinking: "",
+            threadId: planTid,
+          },
+          runs: [
+            {
+              id: "plan-run-1",
+              kind: "plan",
+              topicId: "stuck-council",
+              harnessId: "codex",
+              model: { id: "model" },
+              thinking: "",
+              threadId: planTid,
+              turnId: "turn-1",
+              status: "failed",
+              error: "Resource ID already exists",
+              startedAt: "2026-12-02T12:44:32.000Z",
+              updatedAt: "2026-12-02T12:46:35.000Z",
+              finishedAt: "2026-12-02T12:46:35.000Z",
+            },
+            {
+              id: "plan-run-2",
+              kind: "plan",
+              topicId: "stuck-council",
+              harnessId: "codex",
+              model: { id: "model" },
+              thinking: "",
+              threadId: "thr-missing",
+              retryOf: "plan-run-1",
+              status: "failed",
+              error: "Resource ID already exists",
+              startedAt: "2026-12-02T13:54:48.000Z",
+              updatedAt: "2026-12-02T13:57:46.000Z",
+              finishedAt: "2026-12-02T13:57:46.000Z",
+            },
+          ],
+        },
+      },
+    }),
+  );
+
+  const o = new Orchestrator(store, new CodexHostBridge(host), 30);
+  try {
+    await o.resume();
+
+    // Recovery runs automatically on resume: agendas are created with unique remapped IDs,
+    // plan-run-1 becomes completed, plan-run-2 is waived, and Round 1 dispatches on Recovered Root!
+    const recovered = await until(
+      () => store.serial(() => store.load("stuck-council")),
+      (topic) =>
+        topic.agendas.length === 1 &&
+        topic.agendas[0].sub_agendas[0].dispatches.length === 1,
+      5000,
+    );
+    const [rootSub, nextSub] = recovered.agendas[0].sub_agendas;
+    assert.notEqual(recovered.agendas[0].id, "agenda-1");
+    assert.notEqual(rootSub.id, "sub-1-1");
+    assert.deepEqual(nextSub.depends_on, [rootSub.id]);
+    const runs = await o.runs("stuck-council");
+    assert.equal(runs.find((r) => r.id === "plan-run-1")?.status, "completed");
+    assert.equal(runs.find((r) => r.id === "plan-run-1")?.error, undefined);
+    assert.equal(runs.find((r) => r.id === "plan-run-2")?.waived, true);
+    assert.equal(runs.filter((r) => r.kind === "panelist").length, 2);
+  } finally {
+    await o.dispose();
+  }
+});
+
 test("P1-4: transient empty cold-start (totalTurns=0) auto-retries transparently and stagger spaces same-harness starts", async (t) => {
   const host = await mockHost(t);
   const store = await Store.open(host.dataDir);

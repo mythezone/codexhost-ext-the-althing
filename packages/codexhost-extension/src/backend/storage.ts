@@ -312,7 +312,14 @@ export class Store {
     return this.serial(async () => {
       const index = await this.index(),
         files: Files = new Map();
-      const c = new Council(tid === null ? undefined : await this.load(tid));
+      const occupied = new Set([
+        ...index.topicIds,
+        ...Object.values(index.resourceIds).flat(),
+      ]);
+      const c = new Council(
+        tid === null ? undefined : await this.load(tid),
+        occupied,
+      );
       const value = await change(c, files),
         t = c.tree;
       if (!t) throw Error("Missing topic");
@@ -330,7 +337,6 @@ export class Store {
           .map((a) => a.id),
       ];
       if (newIds.length) {
-        const occupied = new Set(Object.values(index.resourceIds).flat());
         for (const key of newIds) {
           if (occupied.has(key)) throw Error("Resource ID already exists");
           occupied.add(key);

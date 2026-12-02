@@ -191,7 +191,7 @@ export function moderatorPrompt(kind: string, context: unknown) {
     "auto_assign_roles" in context &&
     Boolean((context as { auto_assign_roles?: unknown }).auto_assign_roles);
   const planBase =
-    "Return only one JSON object, without commentary or a code fence. Write titles, objectives, and framing in the same language as the topic. Its agendas field is a non-empty array of objects. Each agenda has a title (non-empty string), objective (string) and sub_agendas (array). Each sub-agenda has a title (non-empty string), prompt_framing (string) and execution_mode (parallel or sequential). You may give agendas and sub-agendas string IDs in id. Set depends_on only on sub-agendas, to a string[] of other sub-agenda IDs in this topic.";
+    "Return only one JSON object, without commentary or a code fence. Write titles, objectives, and framing in the same language as the topic. Its agendas field is a non-empty array of objects. Each agenda has a title (non-empty string), objective (string) and sub_agendas (array). Each sub-agenda has a title (non-empty string), prompt_framing (string) and execution_mode (parallel or sequential). You may give agendas and sub-agendas short local string IDs in id (the server automatically guarantees global uniqueness and remaps depends_on links). Set depends_on only on sub-agendas, to a string[] of other sub-agenda IDs in this topic.";
   const planExtra = autoAssign
     ? " You may also include optional subtitle (concise framing string), domain_tags (up to 4 concise strings), and panelist_roles (array of { id, role } matching the existing roster IDs to tailor each seat's research role to this specific topic without changing seat count or harnesses)."
     : "";
@@ -206,7 +206,11 @@ export function moderatorPrompt(kind: string, context: unknown) {
   };
   return [
     instructions[kind],
-    "Attribute claims to public response IDs. Identify the roster and all failed or omitted slots.",
+    ...(kind === "plan"
+      ? []
+      : [
+          "Attribute claims to public response IDs. Identify the roster and all failed or omitted slots.",
+        ]),
     JSON.stringify(context),
   ].join("\n\n");
 }

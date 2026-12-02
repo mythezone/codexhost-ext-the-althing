@@ -17,6 +17,7 @@ import {
   Council,
   hydrate,
   input,
+  prepareAgendasForCreate,
   validateDependencies,
   meanPercent,
   type StoredTopic,
@@ -544,7 +545,9 @@ export class Orchestrator {
   private lastHarnessStart = new Map<string, number>();
   private timer?: NodeJS.Timeout;
   private deferTimer?: NodeJS.Timeout;
+  private recoverTimer?: NodeJS.Timeout;
   private cycle?: Promise<void>;
+  private recovery?: Promise<void>;
   private disposed = false;
   private readonly harnessStaggerMs: number;
   private readonly emptyRetryDelayMs: number;
@@ -560,9 +563,128 @@ export class Orchestrator {
       options.emptyRetryDelayMs ?? (interval >= 500 ? 2500 : 80);
   }
   async resume() {
-    for (const card of await this.store.list())
+    const cards = await this.store.list();
+    for (const card of cards)
       if (card.activeRunCount) this.activeTopics.add(card.id);
     this.wake();
+    const stuckIds = cards
+      .filter(
+        (card) =>
+          card.status === "in_progress" &&
+          card.agenda_count === 0 &&
+          card.activeRunCount === 0,
+      )
+      .map((card) => card.id);
+    if (stuckIds.length && !this.disposed) {
+      this.recovery = this.recoverBlockedPlans(stuckIds, 0)
+        .catch(() => {})
+        .finally(() => {
+          this.recovery = undefined;
+        });
+    }
+  }
+  private async readCompletedThreadOutput(threadId: string): Promise<string> {
+    const view = await this.bridge.readThread(threadId);
+    if (!completedStatus(view.status)) return "";
+    let output = view.result?.text?.trim() || "";
+    if (!output) {
+      const messages = await this.bridge.readThread(threadId, "messages");
+      const turn = messages.turns?.at(-1) ?? messages.turns?.[0];
+      if (turn && completedStatus(turn.status)) {
+        output =
+          turn.messages
+            .findLast((m) => m.role === "agent" && m.text.trim())
+            ?.text?.trim() || "";
+      }
+    }
+    return output;
+  }
+  private async recoverBlockedPlans(topicIds: string[], attempt: number) {
+    const retryIds: string[] = [];
+    for (const tid of topicIds) {
+      if (this.disposed) return;
+      let topic: StoredTopic;
+      try {
+        topic = await this.store.serial(() => this.store.load(tid));
+      } catch {
+        continue;
+      }
+      if (topic.status === "archived" || topic.agendas.length > 0) continue;
+      const s = state(topic);
+      if (s.runs.some((r) => live(r))) continue;
+      const failedPlans = s.runs.filter(
+        (r) =>
+          r.kind === "plan" &&
+          r.status === "failed" &&
+          Boolean(r.threadId) &&
+          /Resource ID already exists/i.test(r.error ?? ""),
+      );
+      if (!failedPlans.length) continue;
+      let recovered = false;
+      for (const planRun of failedPlans) {
+        if (this.disposed || !planRun.threadId) break;
+        let output = "";
+        try {
+          output = await this.readCompletedThreadOutput(planRun.threadId);
+        } catch (e) {
+          if (e instanceof HostError && e.transient) {
+            retryIds.push(tid);
+            break;
+          }
+          continue;
+        }
+        if (!output) continue;
+        try {
+          const applied = await this.store.transaction(tid, (c) => {
+            if (c.tree.status === "archived" || c.tree.agendas.length > 0)
+              return false;
+            const st = state(c.tree);
+            const target = st.runs.find((x) => x.id === planRun.id);
+            if (!target || target.status !== "failed") return false;
+            this.applyModeratorPlan(c, st, tid, output);
+            update(c, target, {
+              status: "completed",
+              error: undefined,
+              progressText: undefined,
+              finishedAt: now(),
+            });
+            for (const other of st.runs) {
+              if (
+                other.id !== target.id &&
+                other.kind === "plan" &&
+                (other.status === "failed" || other.status === "cancelled") &&
+                !other.waived
+              ) {
+                update(c, other, { waived: true });
+              }
+            }
+            return true;
+          });
+          if (applied) {
+            recovered = true;
+            if (!this.disposed) {
+              await this.advanceCouncil(tid);
+            }
+            break;
+          }
+        } catch {
+          // Try next completed plan candidate if this thread's output was not a valid plan.
+        }
+      }
+      if (recovered) continue;
+    }
+    if (retryIds.length && attempt < 2 && !this.disposed) {
+      const waitMs = Math.min(3000, Math.max(150, this.interval));
+      this.recoverTimer = setTimeout(() => {
+        this.recoverTimer = undefined;
+        if (this.disposed) return;
+        this.recovery = this.recoverBlockedPlans(retryIds, attempt + 1)
+          .catch(() => {})
+          .finally(() => {
+            this.recovery = undefined;
+          });
+      }, waitMs).unref();
+    }
   }
   private scheduleDeferredTick(delayMs: number) {
     if (this.disposed || this.deferTimer) return;
@@ -887,33 +1009,41 @@ export class Orchestrator {
         : {}),
       ...(interjections.length ? { chair_interjections: interjections } : {}),
       agendas,
-      failed_slots: hostState.runs
-        .filter((x) => {
-          if (x.status !== "failed" && x.status !== "cancelled") return false;
-          if (r.subAgendaId && x.subAgendaId !== r.subAgendaId) return false;
-          if (r.agendaId && !r.subAgendaId && x.agendaId !== r.agendaId)
-            return false;
-          if (
-            x.kind === "panelist" &&
-            hostState.runs.some(
-              (other) =>
-                other.dispatchId === x.dispatchId &&
-                other.panelistId === x.panelistId &&
-                other.status === "completed",
-            )
-          )
-            return false;
-          return true;
-        })
-        .map((x) => ({
-          id: x.id,
-          panelist: x.panelistId,
-          panelist_name: x.attribution?.panelist_name,
-          harness: x.harnessId,
-          status: x.status,
-          waived: Boolean(x.waived),
-          error: x.error,
-        })),
+      ...(r.kind === "plan"
+        ? {}
+        : {
+            failed_slots: hostState.runs
+              .filter((x) => {
+                if (x.kind !== "panelist") return false;
+                if (x.status !== "failed" && x.status !== "cancelled")
+                  return false;
+                if (hostState.runs.some((other) => other.retryOf === x.id))
+                  return false;
+                if (r.subAgendaId && x.subAgendaId !== r.subAgendaId)
+                  return false;
+                if (r.agendaId && !r.subAgendaId && x.agendaId !== r.agendaId)
+                  return false;
+                if (
+                  hostState.runs.some(
+                    (other) =>
+                      other.dispatchId === x.dispatchId &&
+                      other.panelistId === x.panelistId &&
+                      other.status === "completed",
+                  )
+                )
+                  return false;
+                return true;
+              })
+              .map((x) => ({
+                id: x.id,
+                panelist: x.panelistId,
+                panelist_name: x.attribution?.panelist_name,
+                harness: x.harnessId,
+                status: x.status,
+                waived: Boolean(x.waived),
+                error: x.error,
+              })),
+          }),
     };
     return [r.task, moderatorPrompt(r.kind, ctx)].filter(Boolean).join("\n\n");
   }
@@ -1405,73 +1535,7 @@ export class Orchestrator {
           current_activity: "",
         });
       else if (r.kind === "plan") {
-        const parsedPlan = structured(text, "agendas");
-        const plan = z
-          .array(z.record(z.unknown()))
-          .min(1)
-          .safeParse(parsedPlan?.agendas);
-        if (!plan.success)
-          throw Error(
-            "The moderator plan must contain a non-empty agendas array of agenda objects.",
-          );
-        if (s.auto_assign_roles && !hasDiscussions(c.tree) && parsedPlan) {
-          const patch: Record<string, unknown> = {};
-          if (Array.isArray(parsedPlan.panelist_roles)) {
-            const roleMap = new Map<string, string>();
-            for (const item of parsedPlan.panelist_roles) {
-              if (
-                item &&
-                typeof item === "object" &&
-                typeof (item as Record<string, unknown>).id === "string" &&
-                typeof (item as Record<string, unknown>).role === "string"
-              ) {
-                const role = ((item as Record<string, unknown>).role as string)
-                  .trim()
-                  .slice(0, 160);
-                if (role)
-                  roleMap.set((item as Record<string, unknown>).id as string, role);
-              }
-            }
-            if (roleMap.size) {
-              patch.panelists = c.tree.panelists.map((p) => ({
-                ...p,
-                role: roleMap.get(p.id) ?? p.role,
-              }));
-            }
-          }
-          if (
-            !c.tree.subtitle &&
-            typeof parsedPlan.subtitle === "string" &&
-            parsedPlan.subtitle.trim()
-          ) {
-            patch.subtitle = parsedPlan.subtitle.trim().slice(0, 400);
-          }
-          if (
-            !c.tree.domain_tags.length &&
-            Array.isArray(parsedPlan.domain_tags)
-          ) {
-            const tags = parsedPlan.domain_tags
-              .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-              .map((x) => x.trim().slice(0, 48))
-              .slice(0, 5);
-            if (tags.length) patch.domain_tags = tags;
-          }
-          if (Object.keys(patch).length) c.patch("topic", tid, patch);
-        }
-        s.auto_assign_roles = false;
-        for (const [index, agenda] of plan.data.entries()) {
-          try {
-            c.create("agenda", agenda, tid, false);
-          } catch (error) {
-            if (!(error instanceof z.ZodError)) throw error;
-            const issue = error.issues[0];
-            throw Error(
-              `Invalid moderator plan at agendas[${index}].${issue.path.join(".")}: ${issue.message}`,
-            );
-          }
-        }
-        validateDependencies(c.tree);
-        c.rollup();
+        this.applyModeratorPlan(c, s, tid, text);
       } else {
         let body = r.kind === "report" ? unwrapMarkdownFence(text) : text,
           title = c.tree.title;
@@ -1544,6 +1608,86 @@ export class Orchestrator {
         await this.advanceCouncil(tid);
       }
     }
+  }
+  private applyModeratorPlan(
+    c: Council,
+    s: State,
+    tid: string,
+    text: string,
+  ) {
+    const parsedPlan = structured(text, "agendas");
+    const plan = z
+      .array(z.record(z.unknown()))
+      .min(1)
+      .safeParse(parsedPlan?.agendas);
+    if (!plan.success)
+      throw Error(
+        "The moderator plan must contain a non-empty agendas array of agenda objects.",
+      );
+    if (s.auto_assign_roles && !hasDiscussions(c.tree) && parsedPlan) {
+      const patch: Record<string, unknown> = {};
+      if (Array.isArray(parsedPlan.panelist_roles)) {
+        const roleMap = new Map<string, string>();
+        for (const item of parsedPlan.panelist_roles) {
+          if (
+            item &&
+            typeof item === "object" &&
+            typeof (item as Record<string, unknown>).id === "string" &&
+            typeof (item as Record<string, unknown>).role === "string"
+          ) {
+            const role = ((item as Record<string, unknown>).role as string)
+              .trim()
+              .slice(0, 160);
+            if (role)
+              roleMap.set((item as Record<string, unknown>).id as string, role);
+          }
+        }
+        if (roleMap.size) {
+          patch.panelists = c.tree.panelists.map((p) => ({
+            ...p,
+            role: roleMap.get(p.id) ?? p.role,
+          }));
+        }
+      }
+      if (
+        !c.tree.subtitle &&
+        typeof parsedPlan.subtitle === "string" &&
+        parsedPlan.subtitle.trim()
+      ) {
+        patch.subtitle = parsedPlan.subtitle.trim().slice(0, 400);
+      }
+      if (
+        !c.tree.domain_tags.length &&
+        Array.isArray(parsedPlan.domain_tags)
+      ) {
+        const tags = parsedPlan.domain_tags
+          .filter(
+            (x): x is string => typeof x === "string" && x.trim().length > 0,
+          )
+          .map((x) => x.trim().slice(0, 48))
+          .slice(0, 5);
+        if (tags.length) patch.domain_tags = tags;
+      }
+      if (Object.keys(patch).length) c.patch("topic", tid, patch);
+    }
+    s.auto_assign_roles = false;
+    const preparedAgendas = prepareAgendasForCreate(plan.data, c, {
+      dropUnknownDeps: true,
+      sanitizeInvalid: true,
+    });
+    for (const [index, agenda] of preparedAgendas.entries()) {
+      try {
+        c.create("agenda", agenda, tid, false);
+      } catch (error) {
+        if (!(error instanceof z.ZodError)) throw error;
+        const issue = error.issues[0];
+        throw Error(
+          `Invalid moderator plan at agendas[${index}].${issue.path.join(".")}: ${issue.message}`,
+        );
+      }
+    }
+    validateDependencies(c.tree);
+    c.rollup();
   }
   async advanceCouncil(tid: string): Promise<void> {
     if (this.disposed) return;
@@ -2025,8 +2169,11 @@ export class Orchestrator {
     this.timer = undefined;
     clearTimeout(this.deferTimer);
     this.deferTimer = undefined;
+    clearTimeout(this.recoverTimer);
+    this.recoverTimer = undefined;
     this.bridge.dispose();
     await this.cycle;
+    await this.recovery;
     await Promise.allSettled(this.inFlight.values());
     await this.store.drain();
   }

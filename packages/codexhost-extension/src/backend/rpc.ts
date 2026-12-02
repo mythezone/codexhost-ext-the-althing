@@ -17,7 +17,14 @@ import {
   HarnessHealthTracker,
   parseExcludedHarnesses,
 } from "./harness-health.ts";
-import { Council, hydrate, topicSummary, input } from "./domain/council.ts";
+import {
+  Council,
+  dedupePanelistIds,
+  hydrate,
+  input,
+  prepareAgendasForCreate,
+  topicSummary,
+} from "./domain/council.ts";
 import {
   id,
   json,
@@ -324,7 +331,38 @@ export async function engine(
         return store.transaction(null, (c) => {
           const data = { ...input(p.data ?? p) };
           data.protocol_id ??= settings.defaultProtocol ?? "council-standard";
+          const taken = new Set<string>();
+          if (typeof data.id === "string" && id.safeParse(data.id).success) {
+            if (c.isIdTaken(data.id)) data.id = c.mintId(data.id, taken);
+            else taken.add(data.id);
+          }
+          if (Array.isArray(data.agendas)) {
+            data.agendas = prepareAgendasForCreate(data.agendas, c, { taken });
+          }
           if (data.metadata) data.metadata = metadata(data.metadata);
+          if (Array.isArray(data.panelists)) {
+            const hostObj =
+              data.metadata &&
+              typeof data.metadata === "object" &&
+              !Array.isArray(data.metadata) &&
+              (data.metadata as Record<string, unknown>).codexhost &&
+              typeof (data.metadata as Record<string, unknown>).codexhost ===
+                "object"
+                ? ((data.metadata as Record<string, unknown>)
+                    .codexhost as Record<string, unknown>)
+                : undefined;
+            const threads =
+              hostObj?.panelist_threads &&
+              typeof hostObj.panelist_threads === "object" &&
+              !Array.isArray(hostObj.panelist_threads)
+                ? (hostObj.panelist_threads as Record<string, unknown>)
+                : undefined;
+            const deduped = dedupePanelistIds(data.panelists, threads);
+            data.panelists = deduped.panelists;
+            if (hostObj && deduped.panelistThreads) {
+              hostObj.panelist_threads = deduped.panelistThreads;
+            }
+          }
           c.create("topic", data);
           return hydrate(c.tree);
         });
@@ -687,7 +725,30 @@ export async function engine(
           auto_assign_roles: shouldRefineRoles,
         };
 
+        const rawPanelists = customPanel
+          ? (req.panelists ?? [])
+          : (recommendation?.panelists ?? []);
+        const dedupedPanel = dedupePanelistIds(
+          rawPanelists,
+          (hostMeta as Record<string, unknown>).panelist_threads &&
+            typeof (hostMeta as Record<string, unknown>).panelist_threads ===
+              "object" &&
+            !Array.isArray(
+              (hostMeta as Record<string, unknown>).panelist_threads,
+            )
+            ? ((hostMeta as Record<string, unknown>)
+                .panelist_threads as Record<string, unknown>)
+            : undefined,
+        );
+        if (dedupedPanel.panelistThreads) {
+          (hostMeta as Record<string, unknown>).panelist_threads =
+            dedupedPanel.panelistThreads;
+        }
+
         const created = await store.transaction(null, (c) => {
+          const preparedAgendas = manualAgendas
+            ? prepareAgendasForCreate(req.agendas!, c)
+            : [];
           c.create("topic", {
             title,
             subtitle: req.subtitle ?? "",
@@ -695,14 +756,12 @@ export async function engine(
             domain_tags: req.domain_tags ?? [],
             protocol_id: protocol,
             status: shouldPlan ? "in_progress" : "draft",
-            panelists: customPanel
-              ? req.panelists
-              : (recommendation?.panelists ?? []),
+            panelists: dedupedPanel.panelists,
             moderator: customPanel
               ? (req.moderator ?? {})
               : (recommendation?.moderator ?? {}),
             metadata: metadata({ codexhost: hostMeta }),
-            agendas: manualAgendas ? req.agendas : [],
+            agendas: preparedAgendas,
           });
           return hydrate(c.tree);
         });
@@ -964,10 +1023,24 @@ export async function engine(
       throw Error("Unknown RPC method");
     return store.transaction(tid(), (c) => {
       c.reportLocale = locale;
+      let createPayload = p.data;
+      if (action !== "update" && p.data && typeof p.data === "object" && !Array.isArray(p.data)) {
+        const raw = { ...(p.data as Record<string, unknown>) };
+        if (spec.kind === "agenda") {
+          createPayload = prepareAgendasForCreate([raw], c)[0];
+        } else if (
+          typeof raw.id === "string" &&
+          id.safeParse(raw.id).success &&
+          c.isIdTaken(raw.id)
+        ) {
+          raw.id = c.mintId(raw.id);
+          createPayload = raw;
+        }
+      }
       const r =
         action === "update"
           ? c.patch(spec.kind, id.parse(p[spec.key]), p.patch ?? p.data)
-          : c.create(spec.kind, p.data, id.parse(p[spec.parent]));
+          : c.create(spec.kind, createPayload, id.parse(p[spec.parent]));
       if (spec.kind === "report") return reportHead(c.get("report", r.id));
       if (spec.kind === "contribution" || spec.kind === "dispatch") return r;
       const tree = hydrate(c.tree);

@@ -1,8 +1,10 @@
 import {
   fields,
+  id,
   models,
   now,
   reportHead,
+  uid,
   type Kind,
   type Topic,
   type Agenda,
@@ -125,7 +127,9 @@ export class Council {
   readonly events: { type: string; resource_id: string }[] = [];
   readonly insertedIds: string[] = [];
   private readonly rows = new Map<string, { kind: Kind; row: Row }>();
-  constructor(tree?: StoredTopic) {
+  private readonly globalIds: ReadonlySet<string>;
+  constructor(tree?: StoredTopic, globalIds?: ReadonlySet<string>) {
+    this.globalIds = globalIds ?? new Set();
     if (!tree) return;
     this.tree = tree;
     this.index("topic", tree);
@@ -138,6 +142,29 @@ export class Council {
       }
     }
     for (const r of tree.reports) this.index("report", r);
+  }
+  isIdTaken(key: string): boolean {
+    return this.rows.has(key) || this.globalIds.has(key);
+  }
+  mintId(preferred?: unknown, extraTaken?: Set<string>): string {
+    const raw = typeof preferred === "string" ? preferred.trim() : "";
+    const taken = (key: string) =>
+      this.isIdTaken(key) || Boolean(extraTaken?.has(key));
+    if (raw && id.safeParse(raw).success && !taken(raw)) {
+      extraTaken?.add(raw);
+      return raw;
+    }
+    const slug = raw
+      .replace(/[^a-zA-Z0-9_.-]+/g, "-")
+      .replace(/^[^a-zA-Z0-9]+/, "")
+      .replace(/[-_.]+$/, "")
+      .slice(0, 60);
+    let candidate = slug ? `${slug}-${uid().slice(0, 8)}` : uid();
+    while (taken(candidate) || !id.safeParse(candidate).success) {
+      candidate = uid();
+    }
+    extraTaken?.add(candidate);
+    return candidate;
   }
   private index<K extends Kind>(kind: K, row: Rows[K]) {
     if (this.rows.has(row.id)) throw Error("Resource ID already exists");
@@ -695,4 +722,146 @@ export function toCard(t: StoredTopic): Card {
     council_thread_id,
     sub_threads,
   };
+}
+
+export function prepareAgendasForCreate(
+  agendas: unknown[],
+  council: Council,
+  options: {
+    taken?: Set<string>;
+    dropUnknownDeps?: boolean;
+    sanitizeInvalid?: boolean;
+  } = {},
+): unknown[] {
+  const taken = options.taken ?? new Set<string>();
+  const existingSubs = new Set(
+    council.tree
+      ? council.tree.agendas.flatMap((a) => a.sub_agendas.map((s) => s.id))
+      : [],
+  );
+  const subIdMap = new Map<string, string>();
+  const pickId = (preferred: unknown): string | undefined => {
+    if (preferred === undefined || preferred === null) return undefined;
+    const raw = typeof preferred === "string" ? preferred.trim() : "";
+    const valid = Boolean(raw && id.safeParse(raw).success);
+    if (!valid) {
+      return options.sanitizeInvalid ? council.mintId(raw, taken) : undefined;
+    }
+    if (!council.isIdTaken(raw) && !taken.has(raw)) {
+      taken.add(raw);
+      return raw;
+    }
+    return council.mintId(raw, taken);
+  };
+
+  type PassEntry = {
+    raw: unknown;
+    agendaId?: string;
+    subs?: { raw: unknown; subId?: string }[];
+  };
+  const pass1: PassEntry[] = agendas.map((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return { raw: item };
+    }
+    const rec = item as Record<string, unknown>;
+    const agendaId = pickId(rec.id);
+    if (!Array.isArray(rec.sub_agendas)) {
+      return { raw: item, agendaId };
+    }
+    const subs = rec.sub_agendas.map((sub) => {
+      if (!sub || typeof sub !== "object" || Array.isArray(sub)) {
+        return { raw: sub };
+      }
+      const srec = sub as Record<string, unknown>;
+      const rawSubId = typeof srec.id === "string" ? srec.id.trim() : "";
+      const subId = pickId(srec.id);
+      if (rawSubId && subId && !subIdMap.has(rawSubId)) {
+        subIdMap.set(rawSubId, subId);
+      }
+      return { raw: sub, subId };
+    });
+    return { raw: item, agendaId, subs };
+  });
+
+  return pass1.map((entry) => {
+    if (!entry.raw || typeof entry.raw !== "object" || Array.isArray(entry.raw))
+      return entry.raw;
+    const rec: Record<string, unknown> = {
+      ...(entry.raw as Record<string, unknown>),
+    };
+    if (entry.agendaId !== undefined) rec.id = entry.agendaId;
+    if (entry.subs) {
+      rec.sub_agendas = entry.subs.map((subEntry) => {
+        if (
+          !subEntry.raw ||
+          typeof subEntry.raw !== "object" ||
+          Array.isArray(subEntry.raw)
+        )
+          return subEntry.raw;
+        const srec: Record<string, unknown> = {
+          ...(subEntry.raw as Record<string, unknown>),
+        };
+        if (subEntry.subId !== undefined) srec.id = subEntry.subId;
+        if (Array.isArray(srec.depends_on)) {
+          const seenDeps = new Set<string>();
+          const remapped: unknown[] = [];
+          for (const dep of srec.depends_on) {
+            if (typeof dep !== "string") {
+              if (!options.dropUnknownDeps) remapped.push(dep);
+              continue;
+            }
+            const trimmed = dep.trim();
+            if (!trimmed) continue;
+            const resolved =
+              subIdMap.get(trimmed) ??
+              (existingSubs.has(trimmed)
+                ? trimmed
+                : options.dropUnknownDeps
+                  ? ""
+                  : trimmed);
+            if (!resolved) continue;
+            if (options.dropUnknownDeps && resolved === subEntry.subId)
+              continue;
+            if (seenDeps.has(resolved)) continue;
+            seenDeps.add(resolved);
+            remapped.push(resolved);
+          }
+          srec.depends_on = remapped;
+        }
+        return srec;
+      });
+    }
+    return rec;
+  });
+}
+
+export function dedupePanelistIds(
+  panelists: unknown[],
+  panelistThreads?: Record<string, unknown>,
+): { panelists: unknown[]; panelistThreads?: Record<string, unknown> } {
+  const seen = new Set<string>();
+  const nextThreads = panelistThreads ? { ...panelistThreads } : undefined;
+  const out = panelists.map((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    const rec = { ...(item as Record<string, unknown>) };
+    const rawId = typeof rec.id === "string" ? rec.id.trim() : "";
+    if (!rawId || !id.safeParse(rawId).success || seen.has(rawId)) {
+      const slug = rawId
+        .replace(/[^a-zA-Z0-9_.-]+/g, "-")
+        .replace(/^[^a-zA-Z0-9]+/, "")
+        .replace(/[-_.]+$/, "")
+        .slice(0, 60);
+      let nextId = slug ? `${slug}-${uid().slice(0, 8)}` : uid();
+      while (seen.has(nextId)) nextId = uid();
+      seen.add(nextId);
+      if (nextThreads && rawId && Object.hasOwn(nextThreads, rawId) && !Object.hasOwn(nextThreads, nextId)) {
+        nextThreads[nextId] = nextThreads[rawId];
+      }
+      rec.id = nextId;
+    } else {
+      seen.add(rawId);
+    }
+    return rec;
+  });
+  return { panelists: out, panelistThreads: nextThreads };
 }
