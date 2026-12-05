@@ -1,12 +1,16 @@
+import type { BrainstormBranchId } from "./brainstorming.ts";
+
 export type CouncilProtocolId =
   | "council-standard"
   | "adversarial-debate"
-  | "rapid-panel";
+  | "rapid-panel"
+  | "brainstorming";
 
 export type ParsedCouncilCommand = {
   raw: string;
   prompt: string;
   protocol?: CouncilProtocolId;
+  brainstormBranches?: BrainstormBranchId[];
   custom: boolean;
   immediate?: boolean;
   expertCount?: number;
@@ -22,22 +26,35 @@ export type CouncilCommandPrefix = {
 
 const leadingCommand = /^\s*[/／]althing(?=$|[\s\u00A0])([\s\S]*)$/i;
 const trailingCommand =
-  /^([\s\S]+?)(?:([\s\u00A0]+|(?<=[。！？?!]))[/／]|(／))althing((?:[\s\u00A0]+--(?:debate|adversarial|rapid|quick|standard|custom|manual|now|go|experts)(?:=\d+|[\s\u00A0]+[1-6])?)*)\s*$/i;
+  /^([\s\S]+?)(?:([\s\u00A0]+|(?<=[。！？?!]))[/／]|(／))althing((?:[\s\u00A0]+--(?:debate|adversarial|rapid|quick|standard|brainstorm|storm|ideate|scamper|six-hats|hats|premortem|reverse|analogy|moonshot|validation|custom|manual|now|go|experts)(?:=\d+|[\s\u00A0]+[1-6])?)*)\s*$/i;
 const leadingPrefix = /^(\s*)([/／][a-z]*)$/i;
 const trailingPrefix =
   /^([\s\S]+?)(?:([\s\u00A0]+|(?<=[。！？?!]))([/／][a-z]*)|(／[a-z]*))$/i;
 const flagToken =
-  /^--(debate|adversarial|rapid|quick|standard|custom|manual|now|go|experts)(?:=(\d+))?(?=$|[\s\u00A0])([\s\S]*)$/i;
+  /^--(debate|adversarial|rapid|quick|standard|brainstorm|storm|ideate|scamper|six-hats|hats|premortem|reverse|analogy|moonshot|validation|custom|manual|now|go|experts)(?:=(\d+))?(?=$|[\s\u00A0])([\s\S]*)$/i;
+
+const branchFlagMap: Record<string, BrainstormBranchId> = {
+  scamper: "scamper",
+  "six-hats": "six-hats",
+  hats: "six-hats",
+  premortem: "reverse-premortem",
+  reverse: "reverse-premortem",
+  analogy: "analogical-cross",
+  moonshot: "crazy-moonshots",
+  validation: "rapid-validation",
+};
 
 function parseFlags(input: string): {
   rest: string;
   protocol?: CouncilProtocolId;
+  brainstormBranches: BrainstormBranchId[];
   custom: boolean;
   immediate: boolean;
   expertCount?: number;
 } {
   let rest = input.trim();
   let protocol: CouncilProtocolId | undefined;
+  const brainstormBranches: BrainstormBranchId[] = [];
   let custom = false;
   let immediate = false;
   let expertCount: number | undefined;
@@ -52,7 +69,13 @@ function parseFlags(input: string): {
       protocol = "adversarial-debate";
     else if (name === "rapid" || name === "quick") protocol = "rapid-panel";
     else if (name === "standard") protocol = "council-standard";
-    else if (name === "custom" || name === "manual") custom = true;
+    else if (name === "brainstorm" || name === "storm" || name === "ideate")
+      protocol = "brainstorming";
+    else if (branchFlagMap[name]) {
+      const b = branchFlagMap[name];
+      if (!brainstormBranches.includes(b)) brainstormBranches.push(b);
+      if (!protocol) protocol = "brainstorming";
+    } else if (name === "custom" || name === "manual") custom = true;
     else if (name === "now" || name === "go") immediate = true;
     else if (name === "experts") {
       let value = inlineValue;
@@ -69,7 +92,7 @@ function parseFlags(input: string): {
     }
   }
 
-  return { rest, protocol, custom, immediate, expertCount };
+  return { rest, protocol, brainstormBranches, custom, immediate, expertCount };
 }
 
 export function extractCouncilCommandPrefix(
@@ -118,13 +141,13 @@ export function isCouncilCommandPrefix(text: string): boolean {
 export function parseCouncilCommand(text: string): ParsedCouncilCommand | null {
   const lead = leadingCommand.exec(text);
   if (lead) {
-    const { rest, protocol, custom, immediate, expertCount } = parseFlags(
-      lead[1] ?? "",
-    );
+    const { rest, protocol, brainstormBranches, custom, immediate, expertCount } =
+      parseFlags(lead[1] ?? "");
     return {
       raw: text.trim(),
       prompt: rest,
       ...(protocol ? { protocol } : {}),
+      ...(brainstormBranches.length ? { brainstormBranches } : {}),
       custom,
       ...(immediate ? { immediate } : {}),
       ...(expertCount ? { expertCount } : {}),
@@ -134,14 +157,14 @@ export function parseCouncilCommand(text: string): ParsedCouncilCommand | null {
   const trail = trailingCommand.exec(text);
   if (trail) {
     const prompt = (trail[1] ?? "").trim();
-    const { rest, protocol, custom, immediate, expertCount } = parseFlags(
-      trail[4] ?? "",
-    );
+    const { rest, protocol, brainstormBranches, custom, immediate, expertCount } =
+      parseFlags(trail[4] ?? "");
     if (rest) return null;
     return {
       raw: text.trim(),
       prompt,
       ...(protocol ? { protocol } : {}),
+      ...(brainstormBranches.length ? { brainstormBranches } : {}),
       custom,
       ...(immediate ? { immediate } : {}),
       ...(expertCount ? { expertCount } : {}),

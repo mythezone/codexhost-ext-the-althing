@@ -1459,3 +1459,209 @@ test("P1-5: HarnessHealthTracker persists cooldown on nativeFailure and smart-pa
   await reopened.recordSuccess("codebuddy");
   assert.equal(reopened.unhealthyMap().size, 0);
 });
+
+test("v1.8.0: Brainstorming full_council runs all 4 facilitator-led stages + branches, publishes 4 stage reports + final blueprint, and reuses 1+N threads", async (t) => {
+  const host = await mockHost(t);
+  const store = await Store.open(host.dataDir);
+  await store.transaction(null, (c) =>
+    c.create("topic", {
+      ...fixture,
+      id: "storm-study",
+      title: "AI-Native Code Review Experience",
+      protocol_id: "brainstorming",
+      status: "in_progress",
+      agendas: [],
+      metadata: {
+        codexhost: {
+          project_cwd: "/projects/study",
+          project_label: "Study",
+          auto_dispatch: true,
+          auto_mode: "full_council",
+          brainstorm: {
+            branch_mode: "auto",
+            branches: [],
+          },
+          moderator_config: {
+            harnessId: "codex",
+            model: { id: "model" },
+            thinking: "",
+          },
+          panelist_configs: {
+            p1: { harnessId: "codex", model: { id: "model" }, thinking: "" },
+            p2: { harnessId: "other", model: { id: "model" }, thinking: "" },
+          },
+        },
+      },
+    }),
+  );
+
+  const o = new Orchestrator(store, new CodexHostBridge(host), 25);
+  try {
+    await o.resume();
+    await o.moderate("plan", "storm-study", { locale: "en" });
+
+    // Auto-responder that watches active runs and feeds structured brainstorming outputs.
+    const answered = new Set<string>();
+
+    const done = await until(
+      async () => {
+        const runs = await o.runs("storm-study");
+        for (const r of runs) {
+          if (r.status !== "running" || !r.threadId || !r.turnId) continue;
+          const key = `${r.id}:${r.turnId}`;
+          if (answered.has(key)) continue;
+          answered.add(key);
+
+          if (r.kind === "plan") {
+            host.finish(
+              r.threadId,
+              JSON.stringify({
+                subtitle: "Diverge-to-blueprint workshop",
+                domain_tags: ["Brainstorming", "DevTools"],
+                selected_branches: ["scamper", "reverse-premortem"],
+                agendas: [
+                  {
+                    id: "st1-framing",
+                    title: "Stage 1 · Problem Framing & HMW Discovery",
+                    objective: "Reframe brief into sharp HMW questions",
+                    sub_agendas: [
+                      {
+                        id: "sa1-hmw",
+                        title: "HMW Trigger Questions & Constraints",
+                        prompt_framing: "Produce 5 concrete HMW prompts.",
+                        depends_on: [],
+                      },
+                    ],
+                  },
+                  {
+                    id: "st2-ideation",
+                    title: "Stage 2 · Divergent Ideation & Mashup",
+                    objective: "High-volume divergent concepts + SCAMPER",
+                    sub_agendas: [
+                      {
+                        id: "sa2-core",
+                        title: "Core Divergent Idea Pool",
+                        prompt_framing: "Generate bold concepts.",
+                        depends_on: ["sa1-hmw"],
+                      },
+                      {
+                        id: "sa2-scamper",
+                        title: "Branch · SCAMPER Transformation",
+                        prompt_framing: "Apply all 7 SCAMPER lenses.",
+                        depends_on: ["sa1-hmw"],
+                      },
+                    ],
+                  },
+                  {
+                    id: "st3-convergence",
+                    title: "Stage 3 · Clustering & Priority Matrix",
+                    objective: "Affinity clusters + Impact x Effort matrix",
+                    sub_agendas: [
+                      {
+                        id: "sa3-matrix",
+                        title: "Impact x Effort & 2-3 Candidate Directions",
+                        prompt_framing: "Rank clusters and propose 3 directions.",
+                        depends_on: ["sa2-core", "sa2-scamper"],
+                      },
+                    ],
+                  },
+                  {
+                    id: "st4-blueprint",
+                    title: "Stage 4 · Stress-Testing & Action Blueprint",
+                    objective: "Pre-Mortem & MVP validation roadmap",
+                    sub_agendas: [
+                      {
+                        id: "sa4-premortem",
+                        title: "Branch · Pre-Mortem & 48h Action Plan",
+                        prompt_framing: "Stress-test top direction and design MVP.",
+                        depends_on: ["sa3-matrix"],
+                      },
+                    ],
+                  },
+                ],
+              }),
+            );
+          } else if (r.kind === "panelist") {
+            host.finish(
+              r.threadId,
+              `Summary for ${r.subAgendaId} (${r.roundType}).\n\n- Idea Alpha: instant diff narrative\n- Idea Beta: interactive pre-merge sandbox\n\nStance tags: divergent, high-impact`,
+            );
+          } else if (r.kind === "synthesis") {
+            host.finish(
+              r.threadId,
+              `Clustered synthesis for ${r.subAgendaId}: preserved wild sparks and mashups.`,
+            );
+          } else if (r.kind === "agenda_conclusion") {
+            host.finish(
+              r.threadId,
+              JSON.stringify({
+                conclusion_summary: `Stage conclusion summary for ${r.agendaId}`,
+                conclusion_key_points: [
+                  `Key finding from ${r.agendaId}`,
+                  `Handoff input from ${r.agendaId}`,
+                ],
+                open_disagreements: [`Parking lot moonshot from ${r.agendaId}`],
+                report_title: `Stage Report · ${r.agendaId}`,
+                report_markdown: `# Stage Report (${r.agendaId})\n\nDetailed stage output.`,
+              }),
+            );
+          } else if (r.kind === "report") {
+            host.finish(
+              r.threadId,
+              "# Master Brainstorming Report\n\n## Executive Summary\nRecommended direction validated.\n\n## Impact x Effort Matrix\n| Concept | Impact | Effort |\n| --- | --- | --- |\n| Diff Narrative | High | Low |",
+            );
+          }
+        }
+        const topic = await store.serial(() => store.load("storm-study"));
+        return topic.status === "completed" ? topic : null;
+      },
+      Boolean,
+      20000,
+    );
+
+    assert.ok(done);
+    const allPrompts = [
+      ...host.routes("delegate/start").map((x) => String(x.body.task ?? "")),
+      ...host.routes("thread/send").map((x) => String(x.body.message ?? "")),
+    ];
+    assert.ok(
+      allPrompts.some((txt) => txt.includes("brainstorm_branch_catalog")),
+      "expected plan prompt to include brainstorm_branch_catalog",
+    );
+    assert.equal(done.status, "completed");
+    assert.equal(done.agendas.length, 4);
+    assert.ok(done.agendas.every((a) => a.status === "completed"));
+    assert.ok(done.agendas.every((a) => Boolean(a.report_id)));
+    assert.ok(done.final_report_id);
+    // 4 per-stage reports + 1 master final report = 5 reports!
+    assert.equal(done.reports.length, 5);
+
+    const brainstormMeta = (
+      done.metadata.codexhost as {
+        brainstorm?: { selected_branches?: string[] };
+      }
+    ).brainstorm;
+    assert.deepEqual(brainstormMeta?.selected_branches, [
+      "scamper",
+      "reverse-premortem",
+    ]);
+
+    // Cross-pollination critique prompts used Yes-and brainstorming framing.
+    assert.ok(
+      allPrompts.some((txt) => /Yes, and/i.test(txt)),
+      "expected brainstorming Yes-and cross-pollination prompt",
+    );
+    // Later stage panelist prompts received prior stage conclusion summaries!
+    assert.ok(
+      allPrompts.some((txt) =>
+        txt.includes("Stage conclusion summary for st1-framing"),
+      ),
+      "expected Stage 2+ prompts to inherit Stage 1 conclusion summary",
+    );
+
+    // Persistent 1 facilitator thread + 2 seat threads = 3 threads across all 4 stages!
+    assert.equal(host.threads.size, 3);
+  } finally {
+    await o.dispose();
+  }
+});

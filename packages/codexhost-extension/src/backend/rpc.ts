@@ -1,4 +1,10 @@
 import { resolveLocale } from "../shared/i18n.ts";
+import {
+  BRAINSTORM_BRANCH_IDS,
+  detectBrainstormBranches,
+  normalizeBrainstormBranches,
+  type BrainstormBranchId,
+} from "../shared/brainstorming.ts";
 import { splitPrompt, type CouncilProtocolId } from "../shared/command.ts";
 import {
   markdownReport,
@@ -107,6 +113,30 @@ const configs = z
   })
   .strict();
 const autoModeSchema = z.enum(["off", "opening_only", "full_council"]);
+const protocolEnum = z.enum([
+  "council-standard",
+  "adversarial-debate",
+  "rapid-panel",
+  "brainstorming",
+]);
+const brainstormBranchEnum = z.enum([
+  "scamper",
+  "six-hats",
+  "reverse-premortem",
+  "analogical-cross",
+  "crazy-moonshots",
+  "rapid-validation",
+] as [BrainstormBranchId, ...BrainstormBranchId[]]);
+const brainstormConfigSchema = z
+  .object({
+    branch_mode: z.enum(["auto", "custom"]).default("auto"),
+    branches: z.array(brainstormBranchEnum).max(BRAINSTORM_BRANCH_IDS.length).default([]),
+    selected_branches: z
+      .array(brainstormBranchEnum)
+      .max(BRAINSTORM_BRANCH_IDS.length)
+      .optional(),
+  })
+  .strict();
 const hostConfig = z
   .object({
     project_cwd: z.string().optional(),
@@ -120,6 +150,7 @@ const hostConfig = z
     auto_dispatch: z.boolean().optional(),
     auto_mode: autoModeSchema.optional(),
     auto_assign_roles: z.boolean().optional(),
+    brainstorm: brainstormConfigSchema.nullable().optional(),
   })
   .strict();
 function metadata(value: unknown, existing?: Json) {
@@ -554,9 +585,7 @@ export async function engine(
           .object({
             prompt: z.string().optional(),
             cwd: z.string().optional(),
-            protocol: z
-              .enum(["council-standard", "adversarial-debate", "rapid-panel"])
-              .optional(),
+            protocol: protocolEnum.optional(),
             expertCount: z.number().int().min(1).max(6).optional(),
             excludedHarnesses: z
               .union([z.string(), z.array(z.string())])
@@ -590,9 +619,7 @@ export async function engine(
           .then((r) => health.annotate(r.agents))
           .catch(() => []);
         const defaultProtocol = (
-          ["council-standard", "adversarial-debate", "rapid-panel"].includes(
-            String(settings.defaultProtocol),
-          )
+          protocolEnum.safeParse(settings.defaultProtocol).success
             ? settings.defaultProtocol
             : "council-standard"
         ) as CouncilProtocolId;
@@ -618,9 +645,12 @@ export async function engine(
             description: z.string().optional(),
             domain_tags: z.array(z.string()).optional(),
             cwd: z.string().optional(),
-            protocol: z
-              .enum(["council-standard", "adversarial-debate", "rapid-panel"])
+            protocol: protocolEnum.optional(),
+            brainstormBranches: z
+              .array(brainstormBranchEnum)
+              .max(BRAINSTORM_BRANCH_IDS.length)
               .optional(),
+            brainstormBranchMode: z.enum(["auto", "custom"]).optional(),
             expertCount: z.number().int().min(1).max(6).optional(),
             autoDispatch: z.boolean().optional(),
             autoMode: autoModeSchema.optional(),
@@ -679,9 +709,7 @@ export async function engine(
         }
 
         const defaultProtocol = (
-          ["council-standard", "adversarial-debate", "rapid-panel"].includes(
-            String(settings.defaultProtocol),
-          )
+          protocolEnum.safeParse(settings.defaultProtocol).success
             ? settings.defaultProtocol
             : "council-standard"
         ) as CouncilProtocolId;
@@ -711,10 +739,40 @@ export async function engine(
         const protocol =
           req.protocol ?? recommendation?.protocol ?? defaultProtocol;
         const autoMode: AutoMode = shouldPlan
-          ? resolveAutoMode(req.autoMode, req.autoDispatch)
+          ? resolveAutoMode(
+              req.autoMode ??
+                (protocol === "brainstorming" && req.autoDispatch !== false
+                  ? "full_council"
+                  : undefined),
+              req.autoDispatch,
+            )
           : "off";
         const shouldAutoDispatch = autoMode !== "off";
         const shouldRefineRoles = shouldPlan && !customPanel;
+        const explicitBranches = normalizeBrainstormBranches(
+          req.brainstormBranches,
+        );
+        const detectedBranches =
+          protocol === "brainstorming"
+            ? detectBrainstormBranches(promptText || title)
+            : [];
+        const brainstormMeta =
+          protocol === "brainstorming"
+            ? req.brainstormBranchMode === "custom" || explicitBranches.length > 0
+              ? {
+                  branch_mode: "custom" as const,
+                  branches: explicitBranches,
+                }
+              : detectedBranches.length > 0
+                ? {
+                    branch_mode: "custom" as const,
+                    branches: detectedBranches,
+                  }
+                : {
+                    branch_mode: "auto" as const,
+                    branches: [],
+                  }
+            : undefined;
 
         const hostMeta = {
           project_cwd: workspace,
@@ -723,6 +781,7 @@ export async function engine(
           auto_dispatch: shouldAutoDispatch,
           auto_mode: autoMode,
           auto_assign_roles: shouldRefineRoles,
+          ...(brainstormMeta ? { brainstorm: brainstormMeta } : {}),
         };
 
         const rawPanelists = customPanel
@@ -785,9 +844,12 @@ export async function engine(
           .object({
             prompt: z.string().trim().min(1),
             projectCwd: z.string().nullish(),
-            protocolId: z
-              .enum(["council-standard", "adversarial-debate", "rapid-panel"])
+            protocolId: protocolEnum.nullish(),
+            brainstormBranches: z
+              .array(brainstormBranchEnum)
+              .max(BRAINSTORM_BRANCH_IDS.length)
               .nullish(),
+            brainstormBranchMode: z.enum(["auto", "custom"]).nullish(),
             autoRecommendPanel: z.boolean().nullish(),
             autoStart: z.boolean().nullish(),
             autoMode: autoModeSchema.nullish(),
@@ -835,9 +897,7 @@ export async function engine(
         }
 
         const defaultProtocol = (
-          ["council-standard", "adversarial-debate", "rapid-panel"].includes(
-            String(settings.defaultProtocol),
-          )
+          protocolEnum.safeParse(settings.defaultProtocol).success
             ? settings.defaultProtocol
             : "council-standard"
         ) as CouncilProtocolId;
@@ -868,8 +928,34 @@ export async function engine(
           req.protocolId ?? recommendation?.protocol ?? defaultProtocol;
         const autoMode: AutoMode =
           autoStart && autoRecommend
-            ? resolveAutoMode(req.autoMode, true)
+            ? resolveAutoMode(
+                req.autoMode ??
+                  (protocol === "brainstorming" ? "full_council" : undefined),
+                true,
+              )
             : "off";
+        const explicitMobileBranches = normalizeBrainstormBranches(
+          req.brainstormBranches,
+        );
+        const detectedMobileBranches =
+          protocol === "brainstorming"
+            ? detectBrainstormBranches(promptText)
+            : [];
+        const mobileBrainstorm =
+          protocol === "brainstorming"
+            ? req.brainstormBranchMode === "custom" ||
+              explicitMobileBranches.length > 0
+              ? {
+                  branch_mode: "custom" as const,
+                  branches: explicitMobileBranches,
+                }
+              : detectedMobileBranches.length > 0
+                ? {
+                    branch_mode: "custom" as const,
+                    branches: detectedMobileBranches,
+                  }
+                : { branch_mode: "auto" as const, branches: [] }
+            : undefined;
         const hostMeta = {
           project_cwd: workspace,
           project_label: workspaceLabel,
@@ -877,6 +963,7 @@ export async function engine(
           auto_dispatch: autoMode !== "off",
           auto_mode: autoMode,
           auto_assign_roles: autoStart && autoRecommend,
+          ...(mobileBrainstorm ? { brainstorm: mobileBrainstorm } : {}),
         };
 
         const created = await store.transaction(null, (c) => {

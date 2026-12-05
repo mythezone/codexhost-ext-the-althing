@@ -55,12 +55,14 @@ export async function activate(
             ? {
                 convenePrompt: cmd.prompt,
                 conveneProtocol: cmd.protocol,
+                conveneBrainstormBranches: cmd.brainstormBranches,
                 conveneExpertCount: cmd.expertCount,
               }
             : {
                 althingMode: true,
                 commandTopic: cmd.prompt,
                 conveneProtocol: cmd.protocol,
+                conveneBrainstormBranches: cmd.brainstormBranches,
                 conveneExpertCount: cmd.expertCount,
                 customSetup: cmd.custom,
               };

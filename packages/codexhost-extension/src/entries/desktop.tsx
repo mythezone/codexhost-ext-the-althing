@@ -958,6 +958,7 @@ function activate(api: Desktop) {
         open({
           convenePrompt: cmd.prompt,
           conveneProtocol: cmd.protocol,
+          conveneBrainstormBranches: cmd.brainstormBranches,
           conveneExpertCount: cmd.expertCount,
           projectCwd,
         });
@@ -966,6 +967,7 @@ function activate(api: Desktop) {
           althingMode: true,
           commandTopic: cmd.prompt,
           conveneProtocol: cmd.protocol,
+          conveneBrainstormBranches: cmd.brainstormBranches,
           conveneExpertCount: cmd.expertCount,
           customSetup: cmd.custom,
           projectCwd,

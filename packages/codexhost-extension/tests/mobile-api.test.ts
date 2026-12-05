@@ -684,3 +684,45 @@ test("Section 3: capabilities schema, methods discovery, and zero localhost URLs
     assert.doesNotMatch(serialized, /https?:\/\/(?:127\.0\.0\.1|localhost)/i);
   }
 });
+
+test("v1.8.0: capabilities advertises brainstorming protocol & workflow, and mobile-convene launches facilitator-led brainstorming with branches", async (t) => {
+  const host = await mockHost(t);
+  const b = await engine(host.dataDir, {});
+  try {
+    const cap = (await b.call("capabilities", {})) as {
+      features: Record<string, boolean>;
+      protocols: { id: string; schema_hints?: Record<string, unknown> }[];
+    };
+    assert.ok(new Ajv2020({ strict: false }).validate(capSchema, cap));
+    assert.equal(cap.features.brainstorming_workflow, true);
+    const stormProto = cap.protocols.find((p) => p.id === "brainstorming");
+    assert.ok(stormProto);
+    assert.equal(stormProto.schema_hints?.facilitator_led, true);
+    assert.deepEqual(stormProto.schema_hints?.stages, [
+      "framing",
+      "ideation",
+      "convergence",
+      "blueprint",
+    ]);
+
+    const res = (await b.call("council/mobile-convene", {
+      prompt: "Brainstorm next-gen mobile collaboration tools",
+      protocolId: "brainstorming",
+      brainstormBranchMode: "custom",
+      brainstormBranches: ["scamper", "rapid-validation"],
+      locale: "en",
+    })) as { topic: Topic; topicId: string };
+    assert.equal(res.topic.protocol_id, "brainstorming");
+    const hostMeta = res.topic.metadata.codexhost as {
+      auto_mode?: string;
+      brainstorm?: { branch_mode: string; branches: string[] };
+    };
+    assert.equal(hostMeta.auto_mode, "full_council");
+    assert.deepEqual(hostMeta.brainstorm, {
+      branch_mode: "custom",
+      branches: ["scamper", "rapid-validation"],
+    });
+  } finally {
+    await b.dispose();
+  }
+});

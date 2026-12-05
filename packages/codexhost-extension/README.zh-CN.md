@@ -2,7 +2,7 @@
 
 <h1 align="center">The Althing</h1>
 
-<p align="center"><strong>在 CodexHost 工作区，召集一场奥林匹斯诸神议会。</strong><br>让不同模型像各有所长的诸神一样各据一席，围绕同一问题独立调查、相互质询。最后由主持人把共识、依据和尚存的分歧写进报告。</p>
+<p align="center"><strong>在 CodexHost 工作区，召集一场奥林匹斯诸神议会。</strong><br>让不同模型各据一席独立调查与相互质询，或一键开启<strong>主持人全权主导的头脑风暴工作坊</strong>——四阶段发散收敛、六大可选创意分支、每阶段独立报告，最终沉淀可执行总蓝图。</p>
 
 <p align="center">⭐ 如果议事厅对你有帮助，欢迎为项目点一颗星！ ⭐</p>
 
@@ -10,7 +10,7 @@
 
 <p align="center"><img src="https://img.shields.io/badge/Codex-183830?style=for-the-badge" alt="Codex"> <img src="https://img.shields.io/badge/Claude%20Code-a54c33?style=for-the-badge" alt="Claude Code"> <img src="https://img.shields.io/badge/Antigravity-4b548b?style=for-the-badge" alt="Antigravity"> <img src="https://img.shields.io/badge/Grok-20242c?style=for-the-badge" alt="Grok"> <img src="https://img.shields.io/badge/CodeBuddy-246066?style=for-the-badge" alt="CodeBuddy"> <img src="https://img.shields.io/badge/Cursor%20CLI-4e5267?style=for-the-badge" alt="Cursor CLI"> <img src="https://img.shields.io/badge/%2B%20More%20Host%20Agents-495768?style=for-the-badge" alt="+ More Host Agents"></p>
 
-<p align="center"><a href="#install">安装</a> · <a href="#quick-start">快速开始</a> · <a href="#features">功能</a> · <a href="#screenshots">截图</a> · <a href="#development">开发</a> · <a href="https://github.com/mythezone/codexhost-ext-the-althing/releases">版本发布</a> · <a href="https://github.com/mythezone/codexhost-ext-the-althing/issues">问题反馈</a> · <a href="README.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a></p>
+<p align="center"><a href="#install">安装</a> · <a href="#quick-start">快速开始</a> · <a href="#brainstorming">头脑风暴</a> · <a href="#features">功能</a> · <a href="#screenshots">截图</a> · <a href="#development">开发</a> · <a href="https://github.com/mythezone/codexhost-ext-the-althing/releases">版本发布</a> · <a href="https://github.com/mythezone/codexhost-ext-the-althing/issues">问题反馈</a> · <a href="README.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a></p>
 
 <p align="center"><img src="assets/art/council.webp" alt="The Althing" width="720"></p>
 
@@ -29,13 +29,48 @@ Desktop 打开**设置 → 插件**，Web 打开**插件 → 插件中心**。�
 ## 快速开始
 
 ```text
-/althing 末班车之后，哪条公交线路值得延时试点？
+末班车之后，哪条公交线路值得延时试点？ /althing
 ```
 
-1. 在 Desktop 或 Web 聊天框输入 `/althing <议题>`（支持单行或多行说明），回车或点击发送按钮——与 `/goal` 一样**直接发送到议事厅立即开会**，无需弹出多步向导。（输入 `/alt` 按 `Tab` 可自动补全为 `/althing `。）
-2. 议事厅自动识别当前项目工作区，结合议题与 CodexHost 已就绪的多 Agent 协作配置，**智能分配专家人数、席位模型/推理强度与互补角色**，并立即由主持人规划议程、细化各席位角色。
-3. 规划完成后**自动派发首轮讨论**。你可以在总览顶部的启动卡片中实时查看进度、一键点击「暂停自动派发」或随时进入「配置专家与角色」微调分工。
-4. 如需开会前手动定制，可输入单独的 `/althing`、`/althing --custom <议题>`（也支持 `--debate` / `--rapid` / `--experts 4`），或点击 **新建议题** 打开单页快速配置弹窗。
+1. 在 Desktop 或 Web 聊天框先输入完整议题（支持单行或多行背景说明），再在末尾输入 `/althing`（或开头输入 `/althing <议题>`，支持中文全角 `／althing`）；点击悬浮按钮 **/althing · 进入议事厅模式** 或按 **Enter** / **发送**，即可携带全文进入 **议事厅模式**。（开头或结尾输入 `/alt` 按 `Tab` 均可自动补全。）
+2. 在 **议事厅模式** 中，自动识别当前项目工作区并展示智能分配的专家阵容（模型、推理强度与研究角色）：可直接点击 **一键开启会议**（`Cmd/Ctrl+Enter`），也可在同一界面点击 **独立配置成员** 自由调整每个专家席位、主持人、议事协议与议程。
+3. 开启后由主持人自动规划议程、细化角色并全流程推进（默认 `full_council` 托管模式）。可在总览顶部启动卡片实时查看进度，随时暂停/恢复或微调席位。
+4. 开头与末尾命令均支持快捷参数：`--brainstorm`（及分支参数 `--scamper`、`--six-hats`、`--premortem`、`--analogy`、`--moonshot`、`--validation`）、`--debate`、`--rapid`、`--experts 4`、`--custom` 与 `--now`。
+
+<a id="brainstorming"></a>
+
+## 头脑风暴会议进程（v1.8 全新功能）
+
+```text
+为下一代本地优先 AI 开发工具设计全新引导体验 /althing --brainstorm --scamper --premortem
+```
+
+需要高密度创意发散与方案共创，而非传统技术评审？点击议题广场上的 **头脑风暴** 按钮、附加 `--brainstorm`（或 `--storm` / `--ideate`），或在主题中直接提及相关词（如「头脑风暴」「六顶思考帽」「SCAMPER」「事前验尸」）即可自动进入头脑风暴工作坊。
+
+设定主题后，将由 **头脑风暴主持人** 全面接管整个会议进展——自动组建创意分工阵容（*发散催化师*、*用户与场景洞察*、*机制与可行性设计*、*逆向破局与风控*、*商业与生态策略*、*跨界连接者*），坚持先发散后评判（`"Yes, and…"` 交叉激荡）与防思维定势多维视角切换；**每个阶段结束自动形成阶段总结与独立阶段报告**，最后汇总输出一份可直接落地的 **头脑风暴总蓝图**。
+
+### 四阶段标准流程与阶段产物
+
+| 阶段 | 核心目标与主持方法 | 阶段输出报告 |
+| --- | --- | --- |
+| **阶段 1 · 问题界定与 HMW 拆解** | 将原始主题重述为锋利的 *How Might We（我们如何才能…）* 触发问句、核心场景、隐性约束与成功标准。 | **问题界定与 HMW 阶段报告** |
+| **阶段 2 · 发散共创与灵感碰撞** | 坚持「先发散、不急于否决」，通过多维度反定势视角切换、`"Yes, and…"` 跨界组合与发散创意分支产出高密度点子。 | **创意池与灵感聚类阶段报告** |
+| **阶段 3 · 聚类收敛与优先级矩阵** | 对创意池做亲和聚类，通过 **「影响力 × 投入度」矩阵** 评分筛选，收敛出 **2–3 条差异化候选路线** 及显式权衡对比。 | **优先级矩阵与候选路线阶段报告** |
+| **阶段 4 · 压力测试与行动蓝图** | 对头部路线执行事前验尸与可行性压测，补齐风险防线、设计最小验证实验与下一阶段行动路线图。 | **压测与落地蓝图阶段报告** |
+| **最终总输出** | 串联全部 4 份阶段报告，汇总核心推荐路线、完整创意库（含高潜力 Parking Lot 点子）、优先级矩阵与落地计划。 | **头脑风暴总蓝图报告** |
+
+### 六大可选创意分支
+
+默认保持 **主持人智能选分支**（由主持人根据主题特征自动挑选最契合的 1–2 个分支并入对应阶段），也可在界面点选标签或通过斜杠参数自由组合：
+
+| 创意分支 | 快捷参数 | 挂载阶段 | 适用场景与产出 |
+| --- | --- | --- | --- |
+| **SCAMPER 创意变形** | `--scamper` | 阶段 2 | 系统运用替代、合并、改造、调整、另作他用、消除、逆转 7 维变形，跳出惯性设计。 |
+| **六顶思考帽** | `--six-hats` / `--hats` | 阶段 2 | 并行覆盖事实（白）、直觉（红）、风险（黑）、价值（黄）、创意（绿）与统筹（蓝），避免无效争论。 |
+| **跨界类比与第一性原理** | `--analogy` | 阶段 2 | 拆解行业隐含假设回归第一性原理，从游戏、航空、开源生态等无关领域移植成熟机制。 |
+| **十倍跃迁与极端约束** | `--moonshot` | 阶段 2 | 施加极端约束翻转（10 秒完成、百倍规模、零预算、无人值守），逼出非线性跃迁方案。 |
+| **逆向破局与事前验尸** | `--premortem` / `--reverse` | 阶段 4 | 假设方案上线 6 个月后彻底失败，将致命死因逐一反转为破局创意与上线前护栏。 |
+| **原型验证与 48h 实验** | `--validation` | 阶段 4 | 将头部候选方案拆解为 48 小时最小验证原型、量化成功阈值与明确的 Go/No-Go 判据。 |
 
 <a id="features"></a>
 
@@ -43,13 +78,14 @@ Desktop 打开**设置 → 插件**，Web 打开**插件 → 插件中心**。�
 
 | 功能 | 用途 |
 | --- | --- |
-| `/althing` 直达开会 | 像 `/goal` 一样直接从聊天框发送 `/althing <议题>`（支持多行），零向导一键开会；支持 `Tab` 补全及 `--debate`、`--rapid`、`--experts N`、`--custom` 参数。 |
-| 智能席位、人数与角色分配 | 自动结合议题与宿主已就绪的协作 Agent 决定专家人数、模型、推理强度与领域角色，主持人规划时自动细化角色，且随时支持全手动微调。 |
-| 自动启动与实时进度 | 规划议程后自动派发首轮讨论（支持插件设置或单议题启动卡片开关），实时跟踪子会话进度、取消或重试任务。 |
-| 讨论协议 | 选择标准议事、对抗辩论或快速专家组；可并行或按顺序派发，针对指定发言发起反驳。 |
-| 报告与 ZIP 归档 | 阅读、打印报告，下载 HTML 或 Markdown，用 ZIP 把整场会议迁移至另一台宿主。 |
-| 桌面、网页和移动端 | 支持议题广场行内快速开会、桌面项目侧栏与网页面板；窄屏将议程结论排列为卡片，宽表支持手势横向滚动。 |
-| 界面语言 | 支持英文、简体中文、繁体中文、日语和韩语。默认跟随 CodexHost，未识别语言时使用英文。也可在插件设置的**界面语言**中手动指定。 |
+| 主持人全权主导头脑风暴 | 一键开启四阶段标准头脑风暴工作坊（`--brainstorm`），内置 6 大可选创意分支（SCAMPER、六顶思考帽、逆向与事前验尸、跨界类比、十倍跃迁、48h 快速验证），自动形成每阶段报告与最终总蓝图。 |
+| 全文 `/althing` 与议事厅模式 | 先写完整个议题再通过斜杠命令进入 **议事厅模式**，支持 **一键开启会议** 与同页 **独立配置成员**；兼容开头/末尾触发、全角 `／`、`Tab` 补全及 `--brainstorm`、`--debate`、`--rapid`、`--experts N`、`--custom`、`--now` 参数。 |
+| 智能席位、人数与角色分配 | 自动结合议题与宿主已就绪的协作 Agent 决定专家人数、模型、推理强度与领域角色（含头脑风暴创意分工），主持人规划时自动细化，且随时支持全手动微调。 |
+| 全流程自动推进与 1+N 线程复用 | 默认 `full_council` 自动完成规划、多轮讨论、综述、各阶段/议程报告与终稿报告（支持随时暂停/恢复），并跨阶段复用「1 条主持主对话 + 每位专家 1 条默认已读子对话」。 |
+| 讨论协议 | 支持**标准议事**、**头脑风暴**、**对抗辩论**与**快速专家组**；支持并行或顺序派发，以及交叉激荡与定向反驳。 |
+| 页内渲染报告与 ZIP 归档 | 支持中文加粗、GFM 表格与 CSP 安全 Mermaid SVG 图表的页内总报告与阶段报告渲染；支持打印 PDF、下载 HTML/Markdown 与 ZIP 整场迁移。 |
+| 桌面、网页和移动端 | 紧凑型桌面侧栏图标入口（项目下多议事自动归组、子专家默认折叠已读）、议题广场快速开会与头脑风暴入口、网页面板与完整移动端 API 支持。 |
+| 界面语言 | 支持英文、简体中文、繁体中文、日语和韩语。默认跟随 CodexHost，也可在插件设置的**界面语言**中手动指定。 |
 
 <a id="screenshots"></a>
 

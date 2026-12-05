@@ -355,3 +355,75 @@ test("council/set-auto-dispatch(false) pauses automatic Round 1 dispatch cleanly
   assert.equal(updated.agendas[0].sub_agendas[0].dispatches.length, 0);
   assert.equal(host.threads.size, 1);
 });
+
+test("v1.8.0: parseCouncilCommand and recommendPanel support brainstorming mode, optional branch flags, and creative personas", () => {
+  assert.deepEqual(
+    parseCouncilCommand(
+      "Next-gen developer CLI experience /althing --brainstorm --scamper --six-hats",
+    ),
+    {
+      raw: "Next-gen developer CLI experience /althing --brainstorm --scamper --six-hats",
+      prompt: "Next-gen developer CLI experience",
+      protocol: "brainstorming",
+      brainstormBranches: ["scamper", "six-hats"],
+      custom: false,
+    },
+  );
+  assert.deepEqual(
+    parseCouncilCommand("/althing --premortem --moonshot 颠覆现有学习方式"),
+    {
+      raw: "/althing --premortem --moonshot 颠覆现有学习方式",
+      prompt: "颠覆现有学习方式",
+      protocol: "brainstorming",
+      brainstormBranches: ["reverse-premortem", "crazy-moonshots"],
+      custom: false,
+    },
+  );
+  assert.deepEqual(
+    parseCouncilCommand("/althing --storm --analogy --validation Design a 10x IDE"),
+    {
+      raw: "/althing --storm --analogy --validation Design a 10x IDE",
+      prompt: "Design a 10x IDE",
+      protocol: "brainstorming",
+      brainstormBranches: ["analogical-cross", "rapid-validation"],
+      custom: false,
+    },
+  );
+
+  const zhHints = detectPromptHints(
+    "用六顶思考帽和 SCAMPER 头脑风暴一下下一代 AI 笔记本产品",
+  );
+  assert.equal(zhHints.protocol, "brainstorming");
+  assert.deepEqual(zhHints.brainstormBranches, ["scamper", "six-hats"]);
+
+  const enHints = detectPromptHints(
+    "Brainstorm 10x onboarding concepts with a pre-mortem and 48h validation sprint",
+  );
+  assert.equal(enHints.protocol, "brainstorming");
+  assert.deepEqual(enHints.brainstormBranches, [
+    "reverse-premortem",
+    "crazy-moonshots",
+    "rapid-validation",
+  ]);
+
+  const fiveAgents = [
+    fakeAgent("codex"),
+    fakeAgent("claude-code", { label: "Claude Code" }),
+    fakeAgent("antigravity"),
+    fakeAgent("grok"),
+  ];
+  const rec = recommendPanel({
+    prompt: "用 SCAMPER 头脑风暴一下 AI 辅助编程的新交互形态",
+    agents: fiveAgents,
+    locale: "zh-CN",
+  });
+  assert.equal(rec.protocol, "brainstorming");
+  assert.equal(rec.domain, "brainstorming");
+  assert.equal(rec.seatCount, 4);
+  assert.deepEqual(rec.brainstormBranches, ["scamper"]);
+  assert.equal(rec.panelists[0].role, "发散催化师");
+  assert.equal(rec.panelists[1].role, "用户与场景洞察");
+  assert.equal(rec.panelists[2].role, "机制与可行性设计");
+  assert.equal(rec.panelists[3].role, "逆向破局与风控");
+  assert.equal(rec.host.moderator_display?.role, "头脑风暴主持人");
+});

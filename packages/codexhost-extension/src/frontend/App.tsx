@@ -151,6 +151,12 @@ function App({
         prompt,
         ...(dest.projectCwd || cwd ? { cwd: dest.projectCwd || cwd } : {}),
         ...(dest.conveneProtocol ? { protocol: dest.conveneProtocol } : {}),
+        ...(dest.conveneBrainstormBranches?.length
+          ? {
+              brainstormBranchMode: "custom",
+              brainstormBranches: dest.conveneBrainstormBranches,
+            }
+          : {}),
         ...(dest.conveneExpertCount
           ? { expertCount: dest.conveneExpertCount }
           : {}),
@@ -197,6 +203,7 @@ function App({
           althingMode: true,
           commandTopic: prompt,
           conveneProtocol: dest.conveneProtocol,
+          conveneBrainstormBranches: dest.conveneBrainstormBranches,
           conveneExpertCount: dest.conveneExpertCount,
           customSetup: true,
           projectCwd: dest.projectCwd || cwd,
@@ -211,6 +218,7 @@ function App({
     dest.convenePrompt,
     dest.projectCwd,
     dest.conveneProtocol,
+    dest.conveneBrainstormBranches,
     dest.conveneExpertCount,
     settingsReady,
     settings.autoStartCouncil,
@@ -567,6 +575,7 @@ function App({
                 cwd={cwd}
                 commandTopic={dest.commandTopic}
                 initialProtocol={dest.conveneProtocol}
+                initialBrainstormBranches={dest.conveneBrainstormBranches}
                 initialExpertCount={dest.conveneExpertCount}
                 initialCustom={!!dest.customSetup}
                 close={() => go({ projectCwd: cwd })}
@@ -585,6 +594,13 @@ function App({
                     projectCwd: cwd || undefined,
                   })
                 }
+                startBrainstorm={() =>
+                  navigate({
+                    althingMode: true,
+                    conveneProtocol: "brainstorming",
+                    projectCwd: cwd || undefined,
+                  })
+                }
                 create={() => show(true)}
               />
             )}
@@ -600,6 +616,7 @@ function App({
                 cwd={cwd}
                 commandTopic={dest.newCouncil ? dest.commandTopic : undefined}
                 initialProtocol={dest.conveneProtocol}
+                initialBrainstormBranches={dest.conveneBrainstormBranches}
                 initialExpertCount={dest.conveneExpertCount}
                 initialCustom={!!dest.customSetup}
                 close={() => {

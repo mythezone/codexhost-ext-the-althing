@@ -621,10 +621,11 @@ test("edit an existing roster, add collaboration defaults, choose roles and save
     fireEvent.click(
       await eventually(() => ui.getByRole("button", { name: "Expert roster" })),
     );
+    await eventually(
+      () => ui.getAllByRole("button", { name: "Configure roles & agents" }).length >= 2,
+    );
     fireEvent.click(
-      await eventually(() =>
-        ui.getByRole("button", { name: "Configure roles & agents" }),
-      ),
+      ui.getAllByRole("button", { name: "Configure roles & agents" }).at(-1)!,
     );
     const dlg = within(await eventually(() => ui.getByRole("dialog")));
     await eventually(() =>
@@ -1044,6 +1045,151 @@ test("v1.7.1 UI: in-progress sub-agenda that continued to Round 2 collapses Roun
     ) as HTMLDetailsElement;
     assert.ok(fold);
     assert.equal(fold.open, false);
+  } finally {
+    dispose();
+  }
+});
+
+test("v1.8.0 UI: Brainstorm button opens 4-stage branch selector, submits custom branches, and Overview renders Brainstorming banner with stage report links", async (t) => {
+  dom(t);
+  const h = mockUI(),
+    root = document.createElement("div");
+  document.body.append(root);
+  const dispose = await mount(root, h.api);
+  try {
+    const ui = await eventually(() => query(root));
+    // 1. Click Hub "Brainstorm" button -> opens Althing Mode with Brainstorming protocol & 4-stage panel
+    fireEvent.click(
+      await eventually(() => ui.getByRole("button", { name: "Brainstorm" })),
+    );
+    await eventually(() =>
+      ui.getByLabelText("Brainstorming process & branches"),
+    );
+    const titleBox = ui.getByLabelText("Title") as HTMLTextAreaElement;
+    fireEvent.change(titleBox, {
+      target: { value: "Reinvent mobile reading workflows" },
+    });
+
+    // Toggle two optional branches
+    fireEvent.click(
+      ui.getByRole("button", { name: "SCAMPER Transformation" }),
+    );
+    await eventually(
+      () =>
+        ui
+          .getByRole("button", { name: "SCAMPER Transformation" })
+          .getAttribute("aria-pressed") === "true",
+    );
+    fireEvent.click(ui.getByRole("button", { name: "Six Thinking Hats" }));
+    await eventually(
+      () =>
+        ui
+          .getByRole("button", { name: "Six Thinking Hats" })
+          .getAttribute("aria-pressed") === "true",
+    );
+
+    // Launch Brainstorming
+    fireEvent.click(
+      ui.getByRole("button", { name: "Start Brainstorming" }),
+    );
+    const conveneCall = await eventually(() =>
+      h.calls.find((c) => c.method === "council/convene"),
+    );
+    assert.equal(conveneCall.p.protocol, "brainstorming");
+    assert.equal(conveneCall.p.brainstormBranchMode, "custom");
+    assert.deepEqual(conveneCall.p.brainstormBranches, [
+      "scamper",
+      "six-hats",
+    ]);
+    assert.equal(conveneCall.p.autoMode, "full_council");
+
+    // Overview immediately shows the Brainstorming Workshop banner with selected branch tags
+    const banner = await eventually(() =>
+      ui.getByLabelText("Brainstorming Workshop"),
+    );
+    assert.match(banner.textContent || "", /Brainstorming Workshop/);
+    assert.match(banner.textContent || "", /SCAMPER Transformation/);
+    assert.match(banner.textContent || "", /Six Thinking Hats/);
+    assert.match(banner.textContent || "", /Framing & HMW Discovery/);
+  } finally {
+    dispose();
+  }
+});
+
+test("v1.8.0 UI: Completed Brainstorming topic Overview links directly to each stage report", async (t) => {
+  dom(t);
+  const h = mockUI(),
+    root = document.createElement("div");
+  document.body.append(root);
+  const c = councilFixture();
+  c.patch("topic", "study", {
+    protocol_id: "brainstorming",
+    status: "completed",
+    executive_summary: "Top concept selected.",
+    metadata: {
+      codexhost: {
+        project_cwd: "/projects/study",
+        project_label: "Study",
+        brainstorm: {
+          branch_mode: "auto",
+          branches: [],
+          selected_branches: ["analogical-cross", "rapid-validation"],
+        },
+      },
+    },
+  });
+  const stageReport = c.create(
+    "report",
+    {
+      title: "Stage 1 · Framing Report",
+      agenda_id: "a",
+      markdown_content: "# Stage 1 Framing\n\nHMW prompts.",
+    },
+    "study",
+  );
+  c.patch("agenda", "a", {
+    title: "Stage 1 · Framing & HMW Discovery",
+    status: "completed",
+    conclusion_summary: "Defined 5 core HMW questions.",
+  });
+  const topicData = hydrate(c.tree);
+  const normal = h.api.backend.invoke.bind(h.api.backend);
+  const api = {
+    ...h.api,
+    backend: {
+      invoke: async (name: string, p: any) => {
+        if (name === "althing/topics/get") return topicData;
+        if (name === "althing/council/runs") return [];
+        if (name === "althing/reports/get" && p.reportId === stageReport.id)
+          return stageReport;
+        return normal(name, p);
+      },
+    },
+  };
+  const dispose = await mount(root, api);
+  try {
+    const ui = await eventually(() => query(root));
+    fireEvent.click(
+      await eventually(
+        () => ui.getAllByRole("button", { name: "Enter council" })[0],
+      ),
+    );
+    const banner = await eventually(() =>
+      ui.getByLabelText("Brainstorming Workshop"),
+    );
+    assert.match(
+      banner.textContent || "",
+      /Cross-Domain Analogy & First Principles/,
+    );
+    assert.match(banner.textContent || "", /Prototype & 48h Validation Sprint/);
+    assert.match(banner.textContent || "", /Defined 5 core HMW questions/);
+    const stageBtn = within(banner).getByRole("button", {
+      name: /Stage report/,
+    });
+    fireEvent.click(stageBtn);
+    await eventually(() =>
+      ui.getByRole("heading", { name: "Stage 1 · Framing Report" }),
+    );
   } finally {
     dispose();
   }

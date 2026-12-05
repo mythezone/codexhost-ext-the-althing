@@ -1,4 +1,6 @@
 import type { Backend } from "./rpc-client";
+import type { BrainstormBranchId } from "../shared/brainstorming";
+import type { CouncilProtocolId } from "../shared/command";
 export function workspaceKey(cwd: string) {
   const path = cwd.trim();
   if (/^(?:[a-z]:[\\/]|\\\\)/i.test(path))
@@ -18,7 +20,8 @@ export type Destination = {
   althingMode?: boolean;
   commandTopic?: string;
   convenePrompt?: string;
-  conveneProtocol?: "council-standard" | "adversarial-debate" | "rapid-panel";
+  conveneProtocol?: CouncilProtocolId;
+  conveneBrainstormBranches?: BrainstormBranchId[];
   conveneExpertCount?: number;
   customSetup?: boolean;
   tab?: string;

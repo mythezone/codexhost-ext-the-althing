@@ -10,7 +10,7 @@
 
 <p align="center"><img src="https://img.shields.io/badge/Codex-183830?style=for-the-badge" alt="Codex"> <img src="https://img.shields.io/badge/Claude%20Code-a54c33?style=for-the-badge" alt="Claude Code"> <img src="https://img.shields.io/badge/Antigravity-4b548b?style=for-the-badge" alt="Antigravity"> <img src="https://img.shields.io/badge/Grok-20242c?style=for-the-badge" alt="Grok"> <img src="https://img.shields.io/badge/CodeBuddy-246066?style=for-the-badge" alt="CodeBuddy"> <img src="https://img.shields.io/badge/Cursor%20CLI-4e5267?style=for-the-badge" alt="Cursor CLI"> <img src="https://img.shields.io/badge/%2B%20More%20Host%20Agents-495768?style=for-the-badge" alt="+ More Host Agents"></p>
 
-<p align="center"><a href="#install">インストール</a> · <a href="#quick-start">使い方</a> · <a href="#features">機能</a> · <a href="#screenshots">画面例</a> · <a href="#development">開発</a> · <a href="https://github.com/mythezone/codexhost-ext-the-althing/releases">リリース</a> · <a href="https://github.com/mythezone/codexhost-ext-the-althing/issues">Issues</a> · <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ko.md">한국어</a></p>
+<p align="center"><a href="#install">インストール</a> · <a href="#quick-start">使い方</a> · <a href="#brainstorming">ブレスト</a> · <a href="#features">機能</a> · <a href="#screenshots">画面例</a> · <a href="#development">開発</a> · <a href="https://github.com/mythezone/codexhost-ext-the-althing/releases">リリース</a> · <a href="https://github.com/mythezone/codexhost-ext-the-althing/issues">Issues</a> · <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ko.md">한국어</a></p>
 
 <p align="center"><img src="assets/art/council.webp" alt="The Althing" width="720"></p>
 
@@ -29,13 +29,31 @@ Desktop では **設定 → プラグイン**、Web では **プラグイン →
 ## クイックスタート
 
 ```text
-/althing 終バス後の延長運行は、どの路線で試すべきか？
+終バス後の延長運行は、どの路線で試すべきか？ /althing
 ```
 
-1. Desktop または Web のチャットに `/althing <議題>`（単一行・複数行対応）を入力して **Enter** または送信を押すと、`/goal` のように設定ウィザードを挟まず**そのまま評議会が開催されます**。（`/alt` で `Tab` を押すと `/althing ` に補完されます。）
-2. 現在のワークスペースを自動検出し、CodexHost の連携可能なエージェントと既定設定から最適な人数・モデル・役割を自動で割り当て、司会者が議案の計画と役割の調整を行います。
-3. 計画が終わると第 1 ラウンドの討議が自動で開始されます。開始カードから進捗を確認したり、**自動開始を一時停止**したり、いつでも **専門家と役割を設定** で調整できます。
-4. 事前に細かく指定したい場合は、`/althing` 単体・`/althing --custom <議題>`（`--debate` / `--rapid` / `--experts 4` も利用可能）または **新しい会議** から 1 画面のクイック設定を開けます。
+1. Desktop または Web のチャットで議題全体（単一行・複数行）を先に入力し、末尾に `/althing`（または先頭に `/althing <議題>`、全角 `／althing` 対応）を付けて **Enter** / 送信、またはフローティングの **/althing · 評議会モードを開く** を押すと、全文を引き継いだまま **評議会モード** に入ります。（先頭・末尾とも `/alt` で `Tab` 補完に対応。）
+2. **評議会モード**では現在のワークスペースと自動割り当てされた専門家パネルが表示され、**ワンクリックで会議開始**（`Cmd/Ctrl+Enter`）で即開始できるほか、同じ画面の **メンバーを個別設定** から各席・司会・プロトコル・議案を自由に調整できます。
+3. 開始後は司会者が議案を計画して全プロセスを自動進行します（既定 `full_council`）。開始カードで進捗を確認したり、一時停止・再開や **専門家と役割を設定** でいつでも調整できます。
+4. 先頭・末尾どちらでも `--brainstorm`（分岐オプション `--scamper` / `--six-hats` / `--premortem` / `--analogy` / `--moonshot` / `--validation`）、`--debate` / `--rapid` / `--experts 4` / `--custom` / `--now` が利用できます。
+
+<a id="brainstorming"></a>
+
+## ブレインストーミング会議プロセス（v1.8 新機能）
+
+```text
+次世代ローカルファースト AI ツールのオンボーディングを再設計する /althing --brainstorm --scamper --premortem
+```
+
+ハブの **ブレインストーミング** ボタン、または `--brainstorm`（`--storm` / `--ideate`）フラグで起動します。テーマを設定すると **ブレスト司会者** が全工程を自動進行し、発散から収束・実行計画まで一貫して推進します。
+
+- **4 段階の標準フロー + 各段階レポート + 最終ブループリント**：
+  1. **ステージ 1 · 課題定義と HMW 分解** → 課題定義・HMW 段階レポートを公開
+  2. **ステージ 2 · 発散共創とアイデア掛け合わせ**（`Yes, and…` ルール＆視点切替）→ アイデアプール段階レポートを公開
+  3. **ステージ 3 · クラスタリングと優先度マトリクス**（影響度 × 工数マトリクス、2〜3 候補案の比較）→ 優先度マトリクス段階レポートを公開
+  4. **ステージ 4 · ストレステストと実行ブループリント**（プレモータム＆MVP 検証計画）→ 検証・実行ブループリントレポートを公開
+  5. **最終出力**：全 4 段階を統合した **最終ブレスト・ブループリント** を生成
+- **6 種のオプション分岐**（既定では司会者がテーマに最適な 1〜2 種を自動選択、UI チップやコマンドフラグで手動指定も可能）：**SCAMPER 発想法**（`--scamper`）、**シックス・シンキング・ハット**（`--six-hats`）、**異分野アナロジー・第一原理**（`--analogy`）、**10 倍ムーンショット・極端制約**（`--moonshot`）、**逆転発想・プレモータム**（`--premortem`）、**48 時間プロトタイプ検証**（`--validation`）。
 
 <a id="features"></a>
 
@@ -43,13 +61,14 @@ Desktop では **設定 → プラグイン**、Web では **プラグイン →
 
 | 機能 | できること |
 | --- | --- |
-| `/althing` 即時開催 | チャットから `/althing <議題>`（複数行対応）を送信するだけでウィザードなしに即開催。`Tab` 補完や `--debate` / `--rapid` / `--experts N` / `--custom` に対応。 |
-| スマート席・役割割り当て | 議題と利用可能なエージェントから人数・モデル・推論レベル・役割を自動配分し、計画時に司会者が最適化。手動調整もいつでも可能です。 |
-| 自動キックオフと進捗 | 議案計画後に第 1 ラウンドを自動開始（プラグイン設定や開始カードで切替可能）。委派先スレッドの閲覧・キャンセル・再試行に対応。 |
-| 討議プロトコル | 標準評議会、対抗討論、クイックパネルに対応。並列・順次で発言を依頼でき、反論の対象も指定できます。 |
-| レポートと ZIP アーカイブ | レポートの閲覧・印刷、HTML・Markdown のダウンロード、会議全体の ZIP による移行に対応します。 |
-| Desktop・Web・モバイル | 議題一覧のクイック入力欄、デスクトップのプロジェクト欄や Web パネルから開けます。狭い画面では結論をカードで表示し、横長の表はスワイプできます。 |
-| 表示言語 | 英語、簡体字中国語、繁体字中国語、日本語、韓国語に対応。既定では CodexHost の言語に従い、未対応の場合は英語を使います。プラグイン設定の **Interface language** でも変更できます。 |
+| 司会者主導ブレインストーミング | 4 段階の標準フローと 6 種のオプション分岐で、各段階レポートと最終ブループリントまで自動生成（`--brainstorm`）。 |
+| 全文 `/althing` と評議会モード | 議題を書き終えてから末尾または先頭の `/althing` で **評議会モード** を開き、**ワンクリックで会議開始** または同画面の **メンバーを個別設定** で起動。 |
+| スマート席・役割割り当て | 議題と利用可能なエージェントから人数・モデル・推論レベル・役割（ブレスト専用ロール含む）を自動配分し、計画時に司会者が最適化。 |
+| 全自動進行と 1+N スレッド再利用 | 計画から複数ラウンド・各段階レポート・最終レポートまで自動進行し、司会者 1 本＋各専門家 1 本の既読スレッドを再利用。 |
+| 討議プロトコル | 標準評議会、ブレインストーミング、対抗討論、クイックパネルに対応。並列・順次で発言を依頼可能。 |
+| レポートと ZIP アーカイブ | インライン Markdown・表・Mermaid SVG の閲覧・印刷、HTML・Markdown 出力、会議全体の ZIP 移行に対応。 |
+| Desktop・Web・モバイル | コンパクトなサイドバーアイコン、プロジェクト別グルーピング＆折りたたみサブエージェント、ハブ入力欄、Web・モバイル API に対応。 |
+| 表示言語 | 英語、簡体字中国語、繁体字中国語、日本語、韓国語に対応。 |
 
 <a id="screenshots"></a>
 

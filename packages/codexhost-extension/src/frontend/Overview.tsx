@@ -1,5 +1,10 @@
 import { useSyncExternalStore } from "react";
-import { ArrowRight, ChevronRight, Users } from "lucide-react";
+import { ArrowRight, ChevronRight, Lightbulb, Users } from "lucide-react";
+import {
+  BRAINSTORM_BRANCHES,
+  BRAINSTORM_STAGES,
+  readBrainstormConfig,
+} from "../shared/brainstorming";
 import { CouncilIcon } from "./CouncilIcon";
 import { Markdown, Meter, Points, Status } from "./ui";
 import { useAssets, useL, useWorkspace } from "./context";
@@ -37,8 +42,108 @@ export function Overview({
     () => window.matchMedia(narrow).matches,
   );
   const finished = ["completed", "archived"].includes(t.status);
+  const isBrainstorm = t.protocol_id === "brainstorming";
+  const brainstorm = isBrainstorm ? readBrainstormConfig(t.metadata) : null;
+  const activeBranchIds = brainstorm?.selected_branches?.length
+    ? brainstorm.selected_branches
+    : (brainstorm?.branches ?? []);
+  const activeBranches = activeBranchIds
+    .map((id) => BRAINSTORM_BRANCHES.find((b) => b.id === id))
+    .filter((b): b is (typeof BRAINSTORM_BRANCHES)[number] => Boolean(b));
   return (
     <div className="overview">
+      {isBrainstorm && (
+        <section
+          className="panel brainstorm-banner"
+          aria-label={l("Brainstorming Workshop", "头脑风暴工作坊")}
+        >
+          <div className="brainstorm-banner-head">
+            <h2>
+              <Lightbulb size={20} />
+              {l(
+                "Brainstorming Workshop · Facilitator-led",
+                "头脑风暴工作坊 · 主持人全权主持",
+              )}
+            </h2>
+            <div className="chips">
+              {activeBranches.length > 0 ? (
+                activeBranches.map((branch) => (
+                  <span
+                    key={branch.id}
+                    className="tag brainstorm-tag"
+                    title={l(branch.summaryEn, branch.summaryZh)}
+                  >
+                    {l(branch.nameEn, branch.nameZh)}
+                  </span>
+                ))
+              ) : (
+                <span className="tag">
+                  {finished
+                    ? l("Standard 4-stage flow", "标准四阶段流程")
+                    : l(
+                        "Facilitator auto-selecting branches…",
+                        "主持人智能选分支中…",
+                      )}
+                </span>
+              )}
+            </div>
+          </div>
+          <ol className="brainstorm-banner-stages">
+            {t.agendas.length > 0
+              ? t.agendas.map((a, index) => (
+                  <li
+                    key={a.id}
+                    className="brainstorm-stage-item"
+                    data-status={a.status}
+                  >
+                    <div className="brainstorm-stage-top">
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => select(a.id)}
+                      >
+                        <b>{index + 1}</b>
+                        <span>
+                          {a.code} · {a.title}
+                        </span>
+                      </button>
+                      <Status value={a.status} />
+                    </div>
+                    {a.conclusion_summary && (
+                      <p className="small">{a.conclusion_summary}</p>
+                    )}
+                    {a.report_id && (
+                      <div className="brainstorm-stage-actions">
+                        {reportButton(
+                          a.report_id,
+                          open,
+                          l("Stage report", "阶段报告"),
+                        )}
+                      </div>
+                    )}
+                  </li>
+                ))
+              : BRAINSTORM_STAGES.map((stage) => (
+                  <li
+                    key={stage.id}
+                    className="brainstorm-stage-item"
+                    data-status="pending"
+                  >
+                    <div className="brainstorm-stage-top">
+                      <span>
+                        <b>{stage.order}</b>{" "}
+                        {l(stage.titleEn, stage.titleZh)}
+                      </span>
+                      <Status value="pending" />
+                    </div>
+                    <p className="small">
+                      {l(stage.deliverableEn, stage.deliverableZh)}
+                    </p>
+                  </li>
+                ))}
+          </ol>
+        </section>
+      )}
       {finished && (
         <section className="panel lead executive">
           <img className="executive-art" src={assets["report.webp"]} alt="" />

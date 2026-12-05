@@ -1,8 +1,13 @@
 import { useEffect, useState } from "react";
-import { SlidersHorizontal, Sparkles } from "lucide-react";
+import { Lightbulb, SlidersHorizontal, Sparkles } from "lucide-react";
 import { useL, useWorkspace } from "./context";
 import { Modal } from "./ui";
 import { protocols } from "../backend/domain/protocols";
+import {
+  BRAINSTORM_BRANCHES,
+  BRAINSTORM_STAGES,
+  type BrainstormBranchId,
+} from "../shared/brainstorming";
 import type { Topic } from "./types";
 import type { CouncilProtocolId } from "../shared/command";
 import type { PanelRecommendation } from "../backend/smart-panel";
@@ -13,6 +18,13 @@ import {
   RosterFields,
   type Seat as Choice,
 } from "./AgentPicker";
+
+const protocolZhLabels: Record<string, string> = {
+  "council-standard": "标准议事",
+  "adversarial-debate": "对抗辩论",
+  "rapid-panel": "快速专家组",
+  brainstorming: "头脑风暴",
+};
 
 type DraftAgenda = {
   title: string;
@@ -29,6 +41,7 @@ export function Wizard({
   cwd: initial,
   commandTopic,
   initialProtocol,
+  initialBrainstormBranches,
   initialExpertCount,
   initialCustom = false,
   mode = "modal",
@@ -37,6 +50,7 @@ export function Wizard({
   cwd: string;
   commandTopic?: string;
   initialProtocol?: CouncilProtocolId;
+  initialBrainstormBranches?: BrainstormBranchId[];
   initialExpertCount?: number;
   initialCustom?: boolean;
   mode?: "modal" | "page";
@@ -51,6 +65,15 @@ export function Wizard({
     [tags, setTags] = useState(""),
     [protocol, setProtocol] = useState<string>(
       initialProtocol || String(settings.defaultProtocol || "council-standard"),
+    ),
+    [branchMode, setBranchMode] = useState<"auto" | "custom">(
+      initialBrainstormBranches?.length ? "custom" : "auto",
+    ),
+    [selectedBranches, setSelectedBranches] = useState<BrainstormBranchId[]>(
+      initialBrainstormBranches ?? [],
+    ),
+    [touchedBranches, setTouchedBranches] = useState(
+      Boolean(initialBrainstormBranches?.length),
     );
   const [customize, setCustomize] = useState(initialCustom),
     [touchedRoster, setTouchedRoster] = useState(false),
@@ -97,6 +120,10 @@ export function Wizard({
           setRecommendation(rec);
           if (!cwd.trim() && rec.workspace) setCwd(rec.workspace);
           if (!touchedProtocol && rec.protocol) setProtocol(rec.protocol);
+          if (!touchedBranches && rec.brainstormBranches?.length) {
+            setBranchMode("custom");
+            setSelectedBranches(rec.brainstormBranches);
+          }
           if (!touchedRoster) setPeople(seatsFromRecommendation(rec));
           if (rec.readyCount === 0) setCustomize(true);
         })
@@ -119,6 +146,7 @@ export function Wizard({
     cwd,
     protocol,
     touchedProtocol,
+    touchedBranches,
     touchedRoster,
     initialExpertCount,
     settings.excludedHarnesses,
@@ -181,15 +209,25 @@ export function Wizard({
         ...(domainTags.length ? { domain_tags: domainTags } : {}),
         ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
         protocol: protocol as CouncilProtocolId,
+        ...(protocol === "brainstorming"
+          ? {
+              brainstormBranchMode: branchMode,
+              ...(branchMode === "custom"
+                ? { brainstormBranches: selectedBranches }
+                : {}),
+            }
+          : {}),
         ...(initialExpertCount && !useCustomPanel
           ? { expertCount: initialExpertCount }
           : {}),
         autoDispatch: shouldPlan && autoDispatch,
-        ...(shouldPlan &&
-        autoDispatch &&
-        (settings.autoCouncilMode === "full_council" ||
-          settings.autoCouncilMode === "opening_only")
-          ? { autoMode: settings.autoCouncilMode }
+        ...(shouldPlan && autoDispatch
+          ? protocol === "brainstorming"
+            ? { autoMode: "full_council" as const }
+            : settings.autoCouncilMode === "full_council" ||
+                settings.autoCouncilMode === "opening_only"
+              ? { autoMode: settings.autoCouncilMode }
+              : {}
           : {}),
         ...(typeof settings.excludedHarnesses === "string" &&
         settings.excludedHarnesses.trim()
@@ -313,9 +351,9 @@ export function Wizard({
                   setProtocol(e.target.value);
                 }}
               >
-                {protocols.map((p, i) => (
+                {protocols.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {l(p.name, ["标准议事", "对抗辩论", "快速专家组"][i])}
+                    {l(p.name, protocolZhLabels[p.id] ?? p.name)}
                   </option>
                 ))}
               </select>
@@ -324,9 +362,7 @@ export function Wizard({
                 {protocols.find((p) => p.id === protocol)
                   ? l(
                       protocols.find((p) => p.id === protocol)!.name,
-                      ["标准议事", "对抗辩论", "快速专家组"][
-                        protocols.findIndex((p) => p.id === protocol)
-                      ],
+                      protocolZhLabels[protocol] ?? protocol,
                     )
                   : protocol}
               </span>
@@ -375,10 +411,15 @@ export function Wizard({
                 if (e.target.checked) setAskModerator(true);
               }}
             />
-            {l(
-              "Auto-plan agendas and dispatch the opening round",
-              "自动规划议程并派发首轮讨论",
-            )}
+            {protocol === "brainstorming"
+              ? l(
+                  "Facilitator leads all 4 stages, stage reports & final blueprint",
+                  "主持人全权接管四阶段、各阶段报告与最终总输出",
+                )
+              : l(
+                  "Auto-plan agendas and dispatch the opening round",
+                  "自动规划议程并派发首轮讨论",
+                )}
           </label>
           <div className="tools">
             <button
@@ -397,15 +438,98 @@ export function Wizard({
                 type="submit"
                 disabled={busy || !title.trim()}
               >
-                <Sparkles size={16} />
+                {protocol === "brainstorming" ? (
+                  <Lightbulb size={16} />
+                ) : (
+                  <Sparkles size={16} />
+                )}
                 {askModerator
-                  ? l("One-Click Convene", "一键开启会议")
+                  ? protocol === "brainstorming"
+                    ? l("Start Brainstorming", "开启头脑风暴")
+                    : l("One-Click Convene", "一键开启会议")
                   : l("Create council", "创建议题")}
               </button>
             )}
           </div>
         </div>
       </section>
+
+      {protocol === "brainstorming" && (
+        <section
+          className="brainstorm-panel"
+          aria-label={l("Brainstorming process & branches", "头脑风暴流程与可选分支")}
+        >
+          <div className="smart-preview-head">
+            <strong>
+              <Lightbulb size={15} />{" "}
+              {l(
+                "Brainstorming process (facilitator-led)",
+                "头脑风暴标准流程（主持人全权主持）",
+              )}
+            </strong>
+            <span className="tag">
+              {l(
+                "4 stage reports + final blueprint",
+                "4 份阶段报告 + 总输出",
+              )}
+            </span>
+          </div>
+          <ol className="brainstorm-stages">
+            {BRAINSTORM_STAGES.map((stage) => (
+              <li key={stage.id} title={l(stage.summaryEn, stage.summaryZh)}>
+                <b>{stage.order}</b>
+                <span>{l(stage.titleEn.replace(/^Stage \d+ · /, ""), stage.titleZh.replace(/^阶段 \d+ · /, ""))}</span>
+              </li>
+            ))}
+          </ol>
+          <div className="brainstorm-branch-head">
+            <span className="small">
+              {l(
+                "Optional creative branches (leave on Auto to let the Facilitator pick the best 1–2):",
+                "可选创意分支（默认由主持人按主题自动挑选 1–2 个最佳分支，也可手动勾选）：",
+              )}
+            </span>
+          </div>
+          <div className="brainstorm-branches" role="group" aria-label={l("Optional creative branches", "可选创意分支")}>
+            <button
+              type="button"
+              className={`branch-chip${branchMode === "auto" ? " chosen" : ""}`}
+              aria-pressed={branchMode === "auto"}
+              onClick={() => {
+                setTouchedBranches(true);
+                setBranchMode("auto");
+                setSelectedBranches([]);
+              }}
+            >
+              {l("Facilitator auto-select", "主持人智能选分支")}
+            </button>
+            {BRAINSTORM_BRANCHES.map((branch) => {
+              const active =
+                branchMode === "custom" &&
+                selectedBranches.includes(branch.id);
+              return (
+                <button
+                  type="button"
+                  key={branch.id}
+                  className={`branch-chip${active ? " chosen" : ""}`}
+                  aria-pressed={active}
+                  title={l(branch.summaryEn, branch.summaryZh)}
+                  onClick={() => {
+                    setTouchedBranches(true);
+                    const next = selectedBranches.includes(branch.id)
+                      ? selectedBranches.filter((id) => id !== branch.id)
+                      : [...selectedBranches, branch.id];
+                    setSelectedBranches(next);
+                    setBranchMode(next.length ? "custom" : "auto");
+                  }}
+                >
+                  {l(branch.nameEn, branch.nameZh)}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <details
         className="customize-drawer"
@@ -459,9 +583,9 @@ export function Wizard({
                 setProtocol(e.target.value);
               }}
             >
-              {protocols.map((p, i) => (
+              {protocols.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {l(p.name, ["标准议事", "对抗辩论", "快速专家组"][i])}
+                  {l(p.name, protocolZhLabels[p.id] ?? p.name)}
                 </option>
               ))}
             </select>

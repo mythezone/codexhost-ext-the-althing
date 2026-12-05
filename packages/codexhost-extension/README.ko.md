@@ -10,7 +10,7 @@
 
 <p align="center"><img src="https://img.shields.io/badge/Codex-183830?style=for-the-badge" alt="Codex"> <img src="https://img.shields.io/badge/Claude%20Code-a54c33?style=for-the-badge" alt="Claude Code"> <img src="https://img.shields.io/badge/Antigravity-4b548b?style=for-the-badge" alt="Antigravity"> <img src="https://img.shields.io/badge/Grok-20242c?style=for-the-badge" alt="Grok"> <img src="https://img.shields.io/badge/CodeBuddy-246066?style=for-the-badge" alt="CodeBuddy"> <img src="https://img.shields.io/badge/Cursor%20CLI-4e5267?style=for-the-badge" alt="Cursor CLI"> <img src="https://img.shields.io/badge/%2B%20More%20Host%20Agents-495768?style=for-the-badge" alt="+ More Host Agents"></p>
 
-<p align="center"><a href="#install">설치</a> · <a href="#quick-start">빠른 시작</a> · <a href="#features">기능</a> · <a href="#screenshots">스크린샷</a> · <a href="#development">개발</a> · <a href="https://github.com/mythezone/codexhost-ext-the-althing/releases">릴리스</a> · <a href="https://github.com/mythezone/codexhost-ext-the-althing/issues">이슈</a> · <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a></p>
+<p align="center"><a href="#install">설치</a> · <a href="#quick-start">빠른 시작</a> · <a href="#brainstorming">브레인스토밍</a> · <a href="#features">기능</a> · <a href="#screenshots">스크린샷</a> · <a href="#development">개발</a> · <a href="https://github.com/mythezone/codexhost-ext-the-althing/releases">릴리스</a> · <a href="https://github.com/mythezone/codexhost-ext-the-althing/issues">이슈</a> · <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a></p>
 
 <p align="center"><img src="assets/art/council.webp" alt="The Althing" width="720"></p>
 
@@ -29,13 +29,31 @@
 ## 빠른 시작
 
 ```text
-/althing 심야 버스 시범 노선은 어디로 정할까요?
+심야 버스 시범 노선은 어디로 정할까요? /althing
 ```
 
-1. 데스크톱 또는 웹 채팅에서 `/althing <주제>`(한 줄·여러 줄 지원)를 입력하고 **Enter** 또는 전송을 누르면 `/goal`처럼 복잡한 설정 마법사 없이 **바로 회의가 열립니다**. (`/alt`에서 `Tab`을 누르면 `/althing `으로 자동 완성됩니다.)
-2. 현재 작업 공간을 자동 감지하고 준비된 CodexHost 협업 에이전트와 기본값으로 최적의 전문가 인원·모델·역할을 자동 배정하며, 의장이 의제를 기획하고 역할을 다듬습니다.
-3. 의제 기획이 끝나면 **첫 라운드가 자동으로 시작**됩니다. 시작 카드에서 진행 상황을 보고 필요하면 **자동 시작 일시 중지**를 누르거나 언제든 **전문가 및 역할 설정**에서 조정할 수 있습니다.
-4. 시작 전에 직접 구성하려면 `/althing`만 입력하거나 `/althing --custom <주제>`(`--debate`, `--rapid`, `--experts 4` 지원), 또는 **새 회의**로 1화면 빠른 설정 창을 여세요.
+1. 데스크톱 또는 웹 채팅에서 전체 안건(한 줄·여러 줄)을 먼저 입력한 뒤 끝에 `/althing`(또는 앞에 `/althing <주제>`, 전각 `／althing` 지원)을 붙이고 **Enter** / 전송 또는 플로팅 **/althing · 의회 모드 열기** 버튼을 누르면 전체 내용을 그대로 담은 **의회 모드**로 진입합니다. (앞·뒤 모두 `/alt`에서 `Tab` 자동 완성 지원)
+2. **의회 모드**에서는 현재 작업 공간과 스마트 자동 배정 패널을 한눈에 확인하고 **원클릭 회의 시작**(`Cmd/Ctrl+Enter`)으로 바로 열거나, 같은 화면의 **멤버 개별 설정**에서 전문가 좌석·사회자·토론 방식·의제를 직접 구성할 수 있습니다.
+3. 회의가 열리면 의장이 의제를 기획하고 전체 과정을 자동으로 진행합니다(기본 `full_council`). 시작 카드에서 진행 상황을 보고 언제든 일시 중지·재개하거나 **전문가 및 역할 설정**에서 조정할 수 있습니다.
+4. 앞·뒤 명령 모두 `--brainstorm`(분기 옵션 `--scamper`, `--six-hats`, `--premortem`, `--analogy`, `--moonshot`, `--validation`), `--debate`, `--rapid`, `--experts 4`, `--custom`, `--now` 옵션을 지원합니다.
+
+<a id="brainstorming"></a>
+
+## 브레인스토밍 회의 프로세스 (v1.8 신규)
+
+```text
+로컬 우선 AI 개발 도구의 차세대 온보딩 경험 재설계 /althing --brainstorm --scamper --premortem
+```
+
+허브의 **브레인스토밍** 버튼이나 `--brainstorm`(`--storm` / `--ideate`) 플래그로 시작하세요. 주제를 설정하면 **브레인스토밍 진행자**가 전 과정을 주도하여 창의 발산부터 수렴·실행 청사진까지 자동으로 완성합니다.
+
+- **4단계 표준 흐름 + 단계별 보고서 + 최종 청사진**:
+  1. **1단계 · 문제 정의 및 HMW 분해** → 문제 정의 및 HMW 단계 보고서 발행
+  2. **2단계 · 발산 공창 및 아이디어 결합**(`Yes, and…` 교차 발산 및 관점 전환) → 아이디어 풀 단계 보고서 발행
+  3. **3단계 · 클러스터링 및 우선순위 매트릭스**(영향력 × 투입도 매트릭스, 2~3개 후보 노선 비교) → 우선순위 매트릭스 단계 보고서 발행
+  4. **4단계 · 스트레스 테스트 및 실행 청사진**(사전 부검 및 MVP 검증 로드맵) → 검증 및 실행 청사진 보고서 발행
+  5. **최종 출력**: 4개 단계 보고서를 통합한 **최종 브레인스토밍 청사진 보고서** 생성
+- **6가지 선택 창의 분기**(기본값은 진행자가 주제에 맞는 1~2개를 자동 선택하며 UI 칩 또는 플래그로 직접 선택 가능): **SCAMPER 아이디어 변형**(`--scamper`), **6가지 사고 모자**(`--six-hats`), **이종 분야 유추 및 제1원리**(`--analogy`), **10배 문샷 및 극단적 제약**(`--moonshot`), **역발상 및 사전 부검**(`--premortem`), **48시간 프로토타입 검증**(`--validation`).
 
 <a id="features"></a>
 
@@ -43,13 +61,14 @@
 
 | 기능 | 설명 |
 | --- | --- |
-| `/althing` 즉시 시작 | `/goal`처럼 채팅에서 `/althing <주제>`(여러 줄 지원)를 바로 보내 마법사 없이 즉시 회의를 엽니다. `Tab` 자동 완성 및 `--debate`, `--rapid`, `--experts N`, `--custom` 옵션을 지원합니다. |
-| 스마트 좌석·인원·역할 배정 | 주제와 준비된 호스트 에이전트를 바탕으로 전문가 수, 모델, 사고 수준, 역할을 자동 배정하고 의제 기획 시 역할을 다듬습니다. 언제든 수동 변경이 가능합니다. |
-| 자동 시작 및 진행 현황 | 의제 기획 후 첫 라운드를 자동 시작(플러그인 설정 또는 시작 카드에서 전환)하고 위임 스레드를 확인·취소·재시도합니다. |
-| 토론 방식 | 표준 회의, 찬반 토론 또는 신속 패널을 선택해 병렬 또는 순차로 발언하고 특정 발언에 반론을 요청합니다. |
-| 보고서 및 ZIP 보관 파일 | 보고서를 인쇄하거나 HTML 및 Markdown으로 내려받고 회의 전체를 다른 호스트로 옮깁니다. |
-| 데스크톱·웹·모바일 | 회의 목록의 빠른 입력창, 데스크톱 프로젝트 또는 웹 패널에서 회의를 엽니다. 좁은 화면에서는 결론 카드와 가로로 스크롤하는 표를 제공합니다. |
-| 인터페이스 언어 | 영어, 간체 및 번체 중국어, 일본어, 한국어를 지원합니다. 기본적으로 CodexHost의 언어를 따르고 지원하지 않는 언어에서는 영어를 사용합니다. 플러그인 설정에서 직접 선택할 수도 있습니다. |
+| 진행자 주도 브레인스토밍 | 4단계 표준 흐름과 6가지 선택 창의 분기(`--brainstorm`)로 단계별 보고서와 최종 청사진을 자동 생성합니다. |
+| 전체 안건 `/althing` 및 의회 모드 | 채팅에 전체 안건을 쓴 뒤 끝/앞 `/althing`으로 **의회 모드**에 진입해 **원클릭 회의 시작** 또는 같은 화면의 **멤버 개별 설정**을 지원합니다. |
+| 스마트 좌석·인원·역할 배정 | 주제와 준비된 호스트 에이전트를 바탕으로 전문가 수, 모델, 사고 수준, 역할(브레인스토밍 전용 역할 포함)을 자동 배정합니다. |
+| 전 과정 자동 진행 및 1+N 스레드 재사용 | 의제 기획부터 다중 라운드·단계별 보고서·최종 보고서까지 자동 진행하며 진행자 1개 + 전문가별 1개의 읽음 스레드를 재사용합니다. |
+| 토론 방식 | 표준 회의, 브레인스토밍, 대립 토론, 신속 패널을 선택해 병렬 또는 순차로 진행할 수 있습니다. |
+| 인라인 보고서 및 ZIP 보관 파일 | Markdown·표·Mermaid SVG 보고서를 인라인으로 읽고 인쇄하거나 HTML·Markdown·ZIP으로 내보냅니다. |
+| 데스크톱·웹·모바일 | 컴팩트 사이드바 아이콘, 프로젝트별 그룹화 및 접이식 하위 에이전트, 허브 빠른 시작, 웹 및 모바일 API를 지원합니다. |
+| 인터페이스 언어 | 영어, 간체 및 번체 중국어, 일본어, 한국어를 지원합니다. |
 
 <a id="screenshots"></a>
 

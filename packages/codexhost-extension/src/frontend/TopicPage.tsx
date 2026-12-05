@@ -509,10 +509,22 @@ export function TopicPage({
               <div className="card-heading">
                 <h2>
                   {planning
-                    ? l("Convening council…", "正在召开议会…")
+                    ? t.protocol_id === "brainstorming"
+                      ? l(
+                          "Facilitator launching brainstorming…",
+                          "主持人正在启动头脑风暴…",
+                        )
+                      : l("Convening council…", "正在召开议会…")
                     : openingLive
-                      ? l("Opening round in progress", "首轮讨论进行中")
-                      : l("Council in progress", "议会推进中")}
+                      ? t.protocol_id === "brainstorming"
+                        ? l("Stage ideation in progress", "头脑风暴首轮发散中")
+                        : l("Opening round in progress", "首轮讨论进行中")
+                      : t.protocol_id === "brainstorming"
+                        ? l(
+                            "Brainstorming workshop in progress",
+                            "头脑风暴推进中",
+                          )
+                        : l("Council in progress", "议会推进中")}
                 </h2>
                 <Status value={planning ? "in_progress" : "dispatching"} />
               </div>
@@ -523,11 +535,18 @@ export function TopicPage({
                 </li>
                 <li data-state={planning ? "active" : "done"}>
                   {planning
-                    ? l(
-                        "Planning agendas & tailoring roles…",
-                        "主持人正在规划议程与细化角色…",
-                      )
-                    : l("Agendas ready", "议程已就绪")}
+                    ? t.protocol_id === "brainstorming"
+                      ? l(
+                          "Facilitator designing 4 stages & selecting creative branches…",
+                          "主持人正在规划四阶段流程与创意分支…",
+                        )
+                      : l(
+                          "Planning agendas & tailoring roles…",
+                          "主持人正在规划议程与细化角色…",
+                        )
+                    : t.protocol_id === "brainstorming"
+                      ? l("4-stage blueprint ready", "四阶段流程已就绪")
+                      : l("Agendas ready", "议程已就绪")}
                 </li>
                 <li
                   data-state={
@@ -549,10 +568,15 @@ export function TopicPage({
                           "个子会话进行中",
                         )}`
                       : autoMode === "full_council"
-                        ? l(
-                            "Full council will auto-advance through final report",
-                            "规划完成后将全自动推进至终稿报告",
-                          )
+                        ? t.protocol_id === "brainstorming"
+                          ? l(
+                              "Facilitator will auto-run all 4 stages, stage reports & final output",
+                              "主持人将全自动推进四阶段、各阶段报告与最终总输出",
+                            )
+                          : l(
+                              "Full council will auto-advance through final report",
+                              "规划完成后将全自动推进至终稿报告",
+                            )
                         : autoDispatchOn
                           ? l(
                               "Opening round will start automatically",

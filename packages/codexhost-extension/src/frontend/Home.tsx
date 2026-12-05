@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Plus, Search, Sparkles, Upload } from "lucide-react";
+import {
+  ArrowRight,
+  Lightbulb,
+  Plus,
+  Search,
+  Sparkles,
+  Upload,
+} from "lucide-react";
 import { useAssets, useL, useWorkspace } from "./context";
 import type { Card } from "./types";
 import { workspaceKey, activeCouncil } from "./host";
@@ -9,6 +16,7 @@ export function Home({
   cwd,
   setCwd,
   convene,
+  startBrainstorm,
   create,
   prefetch,
 }: {
@@ -16,6 +24,7 @@ export function Home({
   cwd: string;
   setCwd: (s: string) => void;
   convene: (prompt: string) => void;
+  startBrainstorm?: () => void;
   create: () => void;
   prefetch: (id: string) => void;
 }) {
@@ -118,6 +127,12 @@ export function Home({
           <Plus size={17} />
           {l("New Council", "新建议题")}
         </button>
+        {startBrainstorm && (
+          <button onClick={startBrainstorm}>
+            <Lightbulb size={16} />
+            {l("Brainstorm", "头脑风暴")}
+          </button>
+        )}
         <button disabled={busy} onClick={() => file.current?.click()}>
           <Upload size={16} />
           {l("Import ZIP", "导入归档")}
@@ -201,6 +216,11 @@ export function Home({
               </div>
               <p className="subtitle">{t.subtitle || t.description}</p>
               <div className="tools">
+                {t.protocol_id === "brainstorming" && (
+                  <span className="tag brainstorm-tag">
+                    {l("Brainstorming", "头脑风暴")}
+                  </span>
+                )}
                 {[t.projectLabel, ...t.domain_tags]
                   .filter(Boolean)
                   .map((tag, i) => (

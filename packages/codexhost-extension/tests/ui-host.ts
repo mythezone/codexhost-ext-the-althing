@@ -251,14 +251,15 @@ export function mockUI() {
                   progressText: "Planning agendas",
                 }
               : null;
+            const protocolId =
+              p.protocol ?? rec?.protocol ?? settings.defaultProtocol;
             const next = new Council();
             next.create("topic", {
               title,
               subtitle: p.subtitle ?? "",
               description: p.description ?? split.description,
               domain_tags: p.domain_tags ?? [],
-              protocol_id:
-                p.protocol ?? rec?.protocol ?? settings.defaultProtocol,
+              protocol_id: protocolId,
               status: shouldPlan ? "in_progress" : "draft",
               panelists: customPanel ? p.panelists : rec?.panelists ?? [],
               moderator: customPanel ? p.moderator ?? {} : rec?.moderator ?? {},
@@ -270,7 +271,22 @@ export function mockUI() {
                     workspace.split(/[\\/]/).filter(Boolean).pop() || "Study",
                   ...(customPanel ? p.host ?? {} : rec?.host ?? {}),
                   auto_dispatch: Boolean(shouldPlan && p.autoDispatch !== false),
+                  auto_mode: p.autoMode ?? (protocolId === "brainstorming" ? "full_council" : "opening_only"),
                   auto_assign_roles: Boolean(shouldPlan && !customPanel),
+                  ...(protocolId === "brainstorming"
+                    ? {
+                        brainstorm: {
+                          branch_mode:
+                            p.brainstormBranchMode === "custom" ||
+                            (Array.isArray(p.brainstormBranches) && p.brainstormBranches.length > 0)
+                              ? "custom"
+                              : "auto",
+                          branches: Array.isArray(p.brainstormBranches)
+                            ? p.brainstormBranches
+                            : [],
+                        },
+                      }
+                    : {}),
                   runs: [],
                 },
               },

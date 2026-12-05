@@ -3,6 +3,7 @@ import {
   parseCouncilCommand,
   type CouncilProtocolId,
 } from "../shared/command";
+import type { BrainstormBranchId } from "../shared/brainstorming";
 
 // Desktop (ProseMirror) and Web (Lexical/textarea) expose their composer DOM,
 // but CodexHost v0.26.x does not expose a public extension slash-command registry.
@@ -21,6 +22,7 @@ export type CouncilLaunch = {
   custom: boolean;
   immediate?: boolean;
   protocol?: CouncilProtocolId;
+  brainstormBranches?: BrainstormBranchId[];
   expertCount?: number;
 };
 
@@ -326,6 +328,9 @@ export function installCouncilCommand(
       custom: parsed?.custom ?? false,
       ...(parsed?.immediate ? { immediate: true } : {}),
       ...(parsed?.protocol ? { protocol: parsed.protocol } : {}),
+      ...(parsed?.brainstormBranches?.length
+        ? { brainstormBranches: parsed.brainstormBranches }
+        : {}),
       ...(parsed?.expertCount ? { expertCount: parsed.expertCount } : {}),
     });
   }

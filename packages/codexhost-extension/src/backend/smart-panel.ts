@@ -1,4 +1,8 @@
 import { modelLabel, type Agent, type AgentModel } from "../shared/agents.ts";
+import {
+  detectBrainstormBranches,
+  type BrainstormBranchId,
+} from "../shared/brainstorming.ts";
 import { splitPrompt, type CouncilProtocolId } from "../shared/command.ts";
 import { translate, type Locale } from "../shared/i18n.ts";
 import { uid } from "./domain/models.ts";
@@ -31,7 +35,8 @@ export type PanelRecommendation = {
   title: string;
   description: string;
   protocol: CouncilProtocolId;
-  domain: "debate" | "engineering" | "product" | "general";
+  domain: "debate" | "brainstorming" | "engineering" | "product" | "general";
+  brainstormBranches?: BrainstormBranchId[];
   readyCount: number;
   seatCount: number;
   panelists: RecommendedSeat[];
@@ -49,6 +54,14 @@ const roleTemplates: Record<PanelRecommendation["domain"], readonly RoleSpec[]> 
     ["Edge-case & compromise analyst", "边界条件与折中评估", "Mediator", "折中"],
     ["Domain context reviewer", "领域背景核查", "Context", "背景"],
     ["Execution impact assessor", "落地影响评估", "Impact", "影响"],
+  ],
+  brainstorming: [
+    ["Wild ideator & divergent catalyst", "发散催化师", "Ideator", "发散"],
+    ["User & scenario explorer", "用户与场景洞察", "Explorer", "场景"],
+    ["Systems & mechanism designer", "机制与可行性设计", "Builder", "机制"],
+    ["Contrarian & Pre-Mortem challenger", "逆向破局与风控", "Challenger", "逆向"],
+    ["Business & leverage strategist", "商业与生态策略", "Strategist", "策略"],
+    ["Cross-domain mashup synthesizer", "跨界连接者", "Connector", "跨界"],
   ],
   engineering: [
     ["Systems architect", "系统架构师", "Architect", "架构"],
@@ -87,6 +100,8 @@ const zhDigits: Record<string, number> = {
   六: 6,
 };
 
+const brainstormPattern =
+  /(?:^|\b)(?:brainstorm(?:ing)?|ideate|ideation|scamper|six[\s-]*(?:thinking[\s-]*)?hats?|crazy[\s-]*8s?|divergent\s+thinking)(?:\b|$)|头脑风暴|頭腦風暴|脑暴|腦暴|发散(?:思维|创意|思考)|發散(?:思維|創意)|六顶思考帽|六頂思考帽|ブレインストーミング|ブレスト|브레인스토밍/i;
 const debatePattern =
   /(?:^|\b)(?:debate|adversarial|pro[\s/-]*con|pros?\s+and\s+cons?|red[\s-]*team)(?:\b|$)|辩论|辯論|对抗|對抗|正反方|反方|紅隊|红队|対抗討論|賛否|ディベート|찬반|대립\s*토론/i;
 const rapidPattern =
@@ -99,9 +114,16 @@ const productPattern =
 export function detectPromptHints(
   prompt: string,
   defaultProtocol: CouncilProtocolId = "council-standard",
-): { protocol: CouncilProtocolId; expertCount?: number } {
+): {
+  protocol: CouncilProtocolId;
+  expertCount?: number;
+  brainstormBranches?: BrainstormBranchId[];
+} {
   let protocol: CouncilProtocolId = defaultProtocol;
-  if (debatePattern.test(prompt)) protocol = "adversarial-debate";
+  const brainstormBranches = detectBrainstormBranches(prompt);
+  if (brainstormPattern.test(prompt) || brainstormBranches.length > 0)
+    protocol = "brainstorming";
+  else if (debatePattern.test(prompt)) protocol = "adversarial-debate";
   else if (rapidPattern.test(prompt)) protocol = "rapid-panel";
 
   let expertCount: number | undefined;
@@ -121,13 +143,18 @@ export function detectPromptHints(
       break;
     }
   }
-  return { protocol, ...(expertCount ? { expertCount } : {}) };
+  return {
+    protocol,
+    ...(expertCount ? { expertCount } : {}),
+    ...(brainstormBranches.length ? { brainstormBranches } : {}),
+  };
 }
 
 export function classifyDomain(
   prompt: string,
   protocol: CouncilProtocolId,
 ): PanelRecommendation["domain"] {
+  if (protocol === "brainstorming") return "brainstorming";
   if (protocol === "adversarial-debate") return "debate";
   if (engineeringPattern.test(prompt)) return "engineering";
   if (productPattern.test(prompt)) return "product";
@@ -246,6 +273,9 @@ export function recommendPanel(options: {
       description,
       protocol,
       domain,
+      ...(hints.brainstormBranches?.length
+        ? { brainstormBranches: hints.brainstormBranches }
+        : {}),
       readyCount: 0,
       seatCount: 0,
       panelists: [],
@@ -277,12 +307,15 @@ export function recommendPanel(options: {
     seatCount = Math.min(6, mentioned.length);
   } else if (protocol === "rapid-panel") {
     seatCount = Math.min(3, pool.length);
+  } else if (protocol === "brainstorming" && pool.length >= 4) {
+    seatCount = 4;
   } else if (pool.length >= 4 && complex) {
     seatCount = 4;
   } else if (pool.length >= 3) {
     seatCount = 3;
   } else if (pool.length === 2) {
-    seatCount = protocol === "adversarial-debate" ? 3 : 2;
+    seatCount =
+      protocol === "adversarial-debate" || protocol === "brainstorming" ? 3 : 2;
   } else {
     seatCount = 2;
   }
@@ -328,11 +361,17 @@ export function recommendPanel(options: {
     description,
     protocol,
     domain,
+    ...(hints.brainstormBranches?.length
+      ? { brainstormBranches: hints.brainstormBranches }
+      : {}),
     readyCount: pool.length,
     seatCount,
     panelists,
     moderator: {
-      name: translate(locale, "Moderator", "主持人"),
+      name:
+        protocol === "brainstorming"
+          ? translate(locale, "Brainstorming Facilitator", "头脑风暴主持人")
+          : translate(locale, "Moderator", "主持人"),
       model: modelLabel(chair, chair.defaultModel),
       provider: chair.id,
     },
@@ -344,7 +383,10 @@ export function recommendPanel(options: {
         thinking: chair.defaultThinking,
       },
       moderator_display: {
-        role: translate(locale, "Council chair", "议会主持人"),
+        role:
+          protocol === "brainstorming"
+            ? translate(locale, "Brainstorming facilitator", "头脑风暴主持人")
+            : translate(locale, "Council chair", "议会主持人"),
         reasoning_effort: chair.defaultThinkingLabel,
       },
     },

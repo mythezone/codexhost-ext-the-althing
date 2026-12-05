@@ -1,5 +1,11 @@
 import { resolveLocale, translate, type Locale } from "../shared/i18n.ts";
 import { sameAssignment } from "../shared/agents.ts";
+import {
+  BRAINSTORM_BRANCHES,
+  normalizeBrainstormBranches,
+  readBrainstormConfig,
+  type BrainstormConfig,
+} from "../shared/brainstorming.ts";
 import path from "node:path";
 import { z } from "zod";
 import { Lexer, type Token } from "marked";
@@ -128,6 +134,7 @@ type State = {
   auto_dispatch?: boolean;
   auto_mode?: AutoMode;
   auto_assign_roles?: boolean;
+  brainstorm?: BrainstormConfig;
   interjections?: ChairInterjection[];
   runs: Run[];
 };
@@ -351,7 +358,7 @@ function metadataLine(line: string) {
         /^(?:(?:日期|生成日期|date)\s*[:：]?\s*)?\d{4}\s*(?:[-/.年])\s*\d{1,2}\s*(?:[-/.月])\s*\d{1,2}\s*日?$/i.test(
           part,
         ) ||
-        /^(?:(?:协议|讨论协议|protocol)\s*[:：]?\s*)?(?:rapid-panel|adversarial-debate|council-standard)$/i.test(
+        /^(?:(?:协议|讨论协议|protocol)\s*[:：]?\s*)?(?:rapid-panel|adversarial-debate|council-standard|brainstorming)$/i.test(
           part,
         ) ||
         /^(?:主题|议题|话题|topic)[\s_-]*ID\s*[:：]?\s*[\w.-]+$/i.test(part),
@@ -993,6 +1000,13 @@ export class Orchestrator {
       r.agendaId,
       r.subAgendaId,
     );
+    const brainstormCfg =
+      t.protocol_id === "brainstorming"
+        ? (readBrainstormConfig(c.tree.metadata) ?? {
+            branch_mode: "auto" as const,
+            branches: [],
+          })
+        : null;
     const ctx = {
       topic: t.title,
       description: t.description,
@@ -1002,6 +1016,17 @@ export class Orchestrator {
         ...t.moderator,
         ...input(input(t.metadata.codexhost ?? {}).moderator_display ?? {}),
       },
+      ...(brainstormCfg ? { brainstorm: brainstormCfg } : {}),
+      ...(brainstormCfg && r.kind === "plan"
+        ? {
+            brainstorm_branch_catalog: BRAINSTORM_BRANCHES.map((b) => ({
+              id: b.id,
+              stage: b.stage,
+              name: b.nameEn,
+              guide: b.guide,
+            })),
+          }
+        : {}),
       ...(r.kind === "plan" &&
       hostState.auto_assign_roles &&
       !hasDiscussions(c.tree)
@@ -1671,6 +1696,25 @@ export class Orchestrator {
       if (Object.keys(patch).length) c.patch("topic", tid, patch);
     }
     s.auto_assign_roles = false;
+    if (c.tree.protocol_id === "brainstorming" && parsedPlan) {
+      const selected = normalizeBrainstormBranches(parsedPlan.selected_branches);
+      const current = readBrainstormConfig(c.tree.metadata) ?? {
+        branch_mode: "auto" as const,
+        branches: [],
+      };
+      const effectiveSelected =
+        selected.length > 0
+          ? selected
+          : current.branch_mode === "custom"
+            ? current.branches
+            : [];
+      s.brainstorm = {
+        ...current,
+        ...(effectiveSelected.length
+          ? { selected_branches: effectiveSelected }
+          : {}),
+      };
+    }
     const preparedAgendas = prepareAgendasForCreate(plan.data, c, {
       dropUnknownDeps: true,
       sanitizeInvalid: true,
