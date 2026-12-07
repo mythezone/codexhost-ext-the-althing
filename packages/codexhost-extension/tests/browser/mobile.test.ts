@@ -1182,7 +1182,11 @@ test("chromium narrow icon rail renders 36px icon+badge only, swaps council main
         backend: { invoke: function (m, p) { return window.invoke(m, p); } },
         assets: { readDataUrl: function () { return window.readDataUrl(); } },
         storage: { get: async function () { return {}; }, onChange: function () { return function () {}; } },
-        dom: { mount: function (el, parent, pos) { parent[pos || "append"](el); } },
+        dom: {
+          mount: function (el, parent, pos) { parent[pos || "append"](el); },
+          mark: function (el, name) { el.setAttribute("data-cx-the-althing-" + name, ""); },
+          unmark: function (el, name) { el.removeAttribute("data-cx-the-althing-" + name); }
+        },
         sidebar: {
           observeRows: function (cb) {
             cb([
@@ -1199,18 +1203,22 @@ test("chromium narrow icon rail renders 36px icon+badge only, swaps council main
   });
 
   await page.locator('[data-althing-owned="top"][data-althing-compact="true"]').waitFor();
-  await page.locator('#row-main [data-althing-owned="thread-icon"]').waitFor();
+  await page.locator("#row-main[data-cx-the-althing-main-thread]").waitFor();
   await page.locator('#proj-study [data-althing-owned="group"]').waitFor();
   const metrics = await page.evaluate(() => {
     const rail = document.querySelector("nav[data-app-navigation-rail]")!.getBoundingClientRect();
     const top = document.querySelector<HTMLElement>('[data-althing-owned="top"]')!;
     const topRect = top.getBoundingClientRect();
     const badgeRect = top.querySelector("small")!.getBoundingClientRect();
-    const nativeIconDisplay = getComputedStyle(document.querySelector("#native-icon")!).display;
-    const althingIconRect = document
-      .querySelector('#row-main [data-althing-owned="thread-icon"]')!
-      .getBoundingClientRect();
-    const subRowDisplay = getComputedStyle(document.querySelector("#li-sub")!).display;
+    const rowMain = document.querySelector<HTMLElement>("#row-main")!;
+    const nativeIcon = document.querySelector<HTMLElement>("#native-icon")!;
+    const nativeIconDisplay = getComputedStyle(nativeIcon).display;
+    const nativeIconRect = nativeIcon.getBoundingClientRect();
+    const nativeSvgDisplay = getComputedStyle(nativeIcon.querySelector("svg")!).display;
+    const beforeStyle = getComputedStyle(nativeIcon, "::before");
+    const beforeMask = beforeStyle.maskImage || (beforeStyle as any).webkitMaskImage || "";
+    const liSub = document.querySelector<HTMLElement>("#li-sub")!;
+    const subRowDisplay = getComputedStyle(liSub).display;
     const groupCount = document.querySelectorAll('#proj-study [data-althing-owned="group"]').length;
     const groupBadge = document.querySelector('#proj-study .althing-count')?.textContent;
     return {
@@ -1219,8 +1227,15 @@ test("chromium narrow icon rail renders 36px icon+badge only, swaps council main
       topHeight: Math.round(topRect.height),
       staysInsideRail: topRect.left >= rail.left && topRect.right <= rail.right + 1,
       badgeInsideTop: badgeRect.right <= topRect.right + 2 && badgeRect.width <= 22,
+      mainMarked: rowMain.hasAttribute("data-cx-the-althing-main-thread"),
+      siblingBadgeCount: rowMain.querySelectorAll('[data-althing-owned="thread-icon"]').length,
       nativeIconDisplay,
-      althingIconVisible: althingIconRect.width >= 14 && althingIconRect.height >= 14,
+      nativeIconVisible: nativeIconRect.width >= 14 && nativeIconRect.height >= 14,
+      nativeSvgDisplay,
+      beforeWidth: beforeStyle.width,
+      beforeHeight: beforeStyle.height,
+      beforeHasSvgMask: beforeMask.includes("data:image/svg+xml"),
+      subFoldedMarked: liSub.hasAttribute("data-cx-the-althing-folded-subthread"),
       subRowDisplay,
       groupCount,
       groupBadge,
@@ -1232,8 +1247,19 @@ test("chromium narrow icon rail renders 36px icon+badge only, swaps council main
   assert.equal(metrics.topHeight, 36);
   assert.equal(metrics.staysInsideRail, true);
   assert.equal(metrics.badgeInsideTop, true);
-  assert.equal(metrics.nativeIconDisplay, "none");
-  assert.equal(metrics.althingIconVisible, true);
+  assert.equal(metrics.mainMarked, true);
+  assert.equal(metrics.siblingBadgeCount, 0);
+  assert.ok(
+    metrics.nativeIconDisplay === "flex" ||
+      metrics.nativeIconDisplay === "inline-flex",
+    metrics.nativeIconDisplay,
+  );
+  assert.equal(metrics.nativeIconVisible, true);
+  assert.equal(metrics.nativeSvgDisplay, "none");
+  assert.equal(metrics.beforeWidth, "14px");
+  assert.equal(metrics.beforeHeight, "14px");
+  assert.equal(metrics.beforeHasSvgMask, true);
+  assert.equal(metrics.subFoldedMarked, true);
   assert.equal(metrics.subRowDisplay, "none");
   assert.equal(metrics.groupCount, 1);
   assert.equal(metrics.groupBadge, "2");

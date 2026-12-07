@@ -40,12 +40,32 @@ async function frontend(output) {
     prefix({
       prefix: root,
       transform(_prefix, selector, prefixed) {
+        if (selector.startsWith(root)) return selector;
         if (/^(?:html|body|:root)\b/.test(selector))
           return selector.replace(/^(?:html|body|:root)/, root);
         if (selector.startsWith("[data-theme")) return root + selector;
         return prefixed;
       },
     }),
+    {
+      postcssPlugin: "althing-container-responsive",
+      OnceExit(cssRoot) {
+        cssRoot.walkAtRules("media", (atRule) => {
+          const match = atRule.params.match(
+            /^(?:screen\s+and\s+)?\(\s*max-width\s*:\s*([^)]+)\)$/i,
+          );
+          if (match) {
+            atRule.name = "container";
+            atRule.params = `(max-width: ${match[1].trim()})`;
+          }
+        });
+        cssRoot.walkDecls((decl) => {
+          if (decl.value.includes("vw") && !decl.value.includes("100vw")) {
+            decl.value = decl.value.replace(/(\d(?:\.\d+)?|\.\d+)vw\b/g, "$1cqw");
+          }
+        });
+      },
+    },
   ]).process(styles.join("\n"), { from: undefined });
   const css = (await transform(scoped.css, { loader: "css", minify: true }))
     .code;
@@ -55,7 +75,14 @@ async function frontend(output) {
       minify: true,
     })
   ).code;
-  const commandCss = await readFile("src/entries/composer.css", "utf8");
+  const commandCss = (
+    await transform(await readFile("src/entries/composer.css", "utf8"), {
+      loader: "css",
+      minify: true,
+    })
+  ).code;
+  const pageHostCss =
+    ":host,.cx-page-mount{display:block;width:100%;min-width:0;color:var(--cx-page-text,inherit);background:var(--cx-page-bg,transparent)}";
   for (const target of ["page", "web", "desktop"]) {
     const dir = output + "/" + target,
       desktop = target === "desktop";
@@ -89,7 +116,10 @@ async function frontend(output) {
             ]
           : [],
     });
-    await writeFile(dir + "/style.css", (desktop ? native : css) + (target === "page" ? "" : commandCss));
+    await writeFile(
+      dir + "/style.css",
+      desktop ? native + commandCss : target === "web" ? commandCss : pageHostCss,
+    );
   }
 }
 async function notices(output) {

@@ -63,29 +63,41 @@ export function listenAppearance(
   const html = doc.documentElement,
     media = doc.defaultView?.matchMedia?.("(prefers-color-scheme: dark)");
   let locale = reportedLocale.get(api) ?? api.locale,
-    scheme = api.colorScheme;
-  const apply = () => {
+    scheme = api.colorScheme,
+    lastLocale: string | undefined,
+    lastScheme: string | undefined;
+  const resolveScheme = () => {
+    if (scheme) return scheme;
+    if (doc.body?.hasAttribute("data-ds-dark-theme")) return "dark";
     const themeAttr = html.getAttribute("data-theme");
-    const cssScheme = doc.defaultView?.getComputedStyle(doc.body).colorScheme;
-    const native =
-      themeAttr === "dark" || themeAttr === "light"
-        ? themeAttr
-        : html.classList.contains("dark")
-          ? "dark"
-          : html.classList.contains("light")
-            ? "light"
-            : cssScheme === "light" || cssScheme === "dark"
-              ? cssScheme
-              : media?.matches
-                ? "dark"
-                : "light";
-    update(locale || html.lang || "en", scheme || native);
+    if (themeAttr === "dark" || themeAttr === "light") return themeAttr;
+    if (html.classList.contains("dark")) return "dark";
+    if (html.classList.contains("light")) return "light";
+    const cssScheme = doc.body
+      ? doc.defaultView?.getComputedStyle(doc.body).colorScheme
+      : undefined;
+    if (cssScheme === "light" || cssScheme === "dark") return cssScheme;
+    return media?.matches ? "dark" : "light";
+  };
+  const apply = () => {
+    const nextLocale = locale || html.lang || "en";
+    const nextScheme = resolveScheme();
+    if (nextLocale === lastLocale && nextScheme === lastScheme) return;
+    lastLocale = nextLocale;
+    lastScheme = nextScheme;
+    update(nextLocale, nextScheme);
   };
   const obs = new MutationObserver(apply);
   obs.observe(html, {
     attributes: true,
     attributeFilter: ["lang", "class", "style", "data-theme"],
   });
+  if (doc.body) {
+    obs.observe(doc.body, {
+      attributes: true,
+      attributeFilter: ["data-ds-dark-theme", "class", "style"],
+    });
+  }
   media?.addEventListener("change", apply);
   const offLocale = api.onLocaleChange?.((s) => {
       reportedLocale.set(api, s);

@@ -433,6 +433,28 @@ function App({
   const theme =
     themes.find((t) => t.id === selected) ||
     (scheme === "dark" ? night : paper);
+  const themeVars =
+    selected === "auto"
+      ? {
+          ...Object.fromEntries(
+            Object.entries(theme.tokens).map(([k, v]) => ["--" + k, v]),
+          ),
+          "--canvas": `var(--cx-page-bg, ${theme.tokens.canvas})`,
+          "--card": `var(--cx-page-surface, ${theme.tokens.card})`,
+          "--ink": `var(--cx-page-text, ${theme.tokens.ink})`,
+          "--muted": `var(--cx-page-text-muted, ${theme.tokens.muted})`,
+          "--line": `var(--cx-page-border, ${theme.tokens.line})`,
+          "--edge": `var(--cx-page-border, ${theme.tokens.edge})`,
+          "--primary": `var(--cx-page-accent, ${theme.tokens.primary})`,
+          "--action": `var(--cx-page-accent, ${theme.tokens.action})`,
+          "--danger": `var(--cx-page-danger, ${theme.tokens.live})`,
+          "--round": "var(--cx-page-radius, 13px)",
+          "--wash": `color-mix(in srgb, var(--cx-page-text, ${theme.tokens.ink}) 6%, var(--cx-page-surface, ${theme.tokens.card}))`,
+          "--soft": `color-mix(in srgb, var(--cx-page-text, ${theme.tokens.ink}) 4%, var(--cx-page-bg, ${theme.tokens.canvas}))`,
+        }
+      : Object.fromEntries(
+          Object.entries(theme.tokens).map(([k, v]) => ["--" + k, v]),
+        );
   return (
     <LocaleContext.Provider value={l}>
       <AssetContext.Provider value={assets}>
@@ -460,9 +482,7 @@ function App({
             data-scroll={scrollMode}
             style={
               {
-                ...Object.fromEntries(
-                  Object.entries(theme.tokens).map(([k, v]) => ["--" + k, v]),
-                ),
+                ...themeVars,
                 colorScheme: theme.scheme,
               } as CSSProperties
             }
@@ -649,8 +669,11 @@ export function mountWorkspace(
     style = root.ownerDocument.createElement("style"),
     content = root.ownerDocument.createElement("div");
   style.textContent =
-    ":host { display: block; min-width: 0; -webkit-app-region: no-drag; }" +
+    ":host { display: block; width: 100%; min-width: 0; -webkit-app-region: no-drag; }" +
     __ALTHING_CSS__;
+  content.style.width = "100%";
+  content.style.minWidth = "0";
+  content.style.containerType = "inline-size";
   content.style.height = scrollMode === "self" ? "100%" : "auto";
   if (scrollMode === "host") content.style.minHeight = "100%";
   shadow.append(style, content);

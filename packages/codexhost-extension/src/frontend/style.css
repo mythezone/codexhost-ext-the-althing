@@ -244,7 +244,7 @@ summary { cursor: pointer; font-weight: 700; }
 .archive-item { display: grid; grid-template-columns: 50px minmax(0, 1fr); align-items: center; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .archive-item h3 { margin: 0; }
 .archive-item p { margin: 3px 0 8px; font-size: .87rem; color: var(--muted); }
-[role="alert"] { color: var(--live); }
+[role="alert"] { color: var(--danger, var(--live)); }
 @media (max-width: 1040px) {
   .topic-card { grid-template-columns: 77px minmax(0, 1fr) 108px auto; gap: 13px; }
   .statline { padding-left: 9px; }

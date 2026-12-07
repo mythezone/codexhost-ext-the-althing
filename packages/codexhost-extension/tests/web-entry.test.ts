@@ -6,46 +6,66 @@ import { until } from "./helpers";
 import type { Topic, Card } from "../src/frontend/types";
 import { RpcClient } from "../src/frontend/rpc-client";
 
-test("Web entry registers a localized main workspace and disposes panel instances and listeners", async (t) => {
+test("Web entry uses right-sidebar Guide fallback without adding a left-sidebar panel when rightSidebar API is absent", async (t) => {
   dom(t);
   const h = mockUI();
-  let panel: any,
-    tracked: (() => void) | undefined,
-    registrations = 0;
+  let leftRegistrations = 0,
+    tracked: (() => void) | undefined;
+  const panelEl = document.createElement("div");
+  panelEl.setAttribute("data-sidebar-right-panel", "push");
+  panelEl.setAttribute("data-sidebar-right-open", "true");
+  const guideEl = document.createElement("div");
+  guideEl.setAttribute("data-sidebar-right-guide", "");
+  panelEl.append(guideEl);
+  document.body.append(panelEl);
+
   const web = await import(
     new URL("../dist/web/index.mjs", import.meta.url).href
   );
   const dispose = await web.activate({
     ...h.api,
+    assets: { url: (p: string) => `/api/extensions/assets/the-althing/a/b/${p}` },
+    dom: {
+      mount(parent: HTMLElement) {
+        const container = document.createElement("div");
+        parent.append(container);
+        return { container, dispose: () => container.remove() };
+      },
+    },
     track: (f: () => void) => (tracked = f),
     panels: {
-      register: (p: any) => {
-        panel = p;
-        registrations++;
-        return () => registrations--;
+      register: () => {
+        leftRegistrations++;
+        return () => leftRegistrations--;
       },
     },
   });
-  assert.equal(panel.id, "the-althing");
-  assert.equal(panel.placement, "main");
-  assert.equal(panel.title["zh-CN"], "议事厅");
-  const root = document.createElement("div");
-  document.body.append(root);
-  const c = new AbortController();
-  const off = panel.render(root, c.signal);
-  await eventually(() =>
-    query(root).getByRole("button", { name: "New Council" }),
+  assert.equal(leftRegistrations, 0);
+  const entry = guideEl.querySelector<HTMLButtonElement>(
+    '[data-sidebar-right-guide-entry="cx-ext-right-tab:the-althing:the-althing"]',
   );
-  c.abort();
-  off();
-  assert.equal(root.childElementCount, 0);
-  panel.render(root, new AbortController().signal);
-  await eventually(() => query(root).getByText("Research council"));
+  assert.ok(entry);
+  entry.click();
+  const surface = panelEl.querySelector<HTMLElement>(
+    '[data-cx-ext-rs-surface="the-althing"]',
+  );
+  assert.ok(surface);
+  const body = surface.querySelector<HTMLElement>(".althing-rs-body")!;
+  await eventually(() =>
+    query(body).getByRole("button", { name: "New Council" }),
+  );
+  surface.querySelector<HTMLButtonElement>(".althing-rs-close")!.click();
+  assert.equal(panelEl.querySelector('[data-cx-ext-rs-surface="the-althing"]'), null);
+  entry.click();
+  const reopenedBody = panelEl.querySelector<HTMLElement>(
+    '[data-cx-ext-rs-surface="the-althing"] .althing-rs-body',
+  )!;
+  await eventually(() => query(reopenedBody).getByText("Research council"));
   h.controller.abort();
   dispose();
   tracked?.();
-  assert.equal(root.childElementCount, 0);
-  assert.equal(registrations, 0);
+  assert.equal(guideEl.querySelector('[data-cx-ext-rs-guide-cell="the-althing"]'), null);
+  assert.equal(panelEl.querySelector('[data-cx-ext-rs-surface="the-althing"]'), null);
   assert.equal(h.listeners.size, 0);
 });
 
@@ -59,23 +79,31 @@ test("native Web tracks document language and system appearance without page-onl
     value: "zh-CN",
   });
   document.documentElement.classList.add("dark");
-  let panel: any;
+  let rightTab: any;
   const web = await import(
     new URL("../dist/web/index.mjs", import.meta.url).href
   );
   const stop = await web.activate({
     ...native,
     track: () => {},
-    panels: {
-      register: (p: any) => {
-        panel = p;
+    rightSidebar: {
+      registerTab: (tab: any) => {
+        rightTab = tab;
         return () => {};
       },
+      openTab: () => true,
+      toggleTab: () => true,
     },
   });
   const root = document.createElement("main");
   document.body.append(root);
-  panel.render(root, native.signal);
+  rightTab.render(root, {
+    signal: native.signal,
+    tabId: "rt-1",
+    sessionId: "s-1",
+    setTitle() {},
+    close() {},
+  });
   try {
     await eventually(() =>
       query(root).getByRole("button", { name: "New Council" }),
@@ -303,4 +331,110 @@ test("chat command directly convenes a council with smart allocation, Tab autoco
   }
   input.value = "/althing";
   assert.equal(fireEvent.keyDown(input, { key: "Enter" }), true);
+});
+
+test("Web entry registers in rightSidebar instead of left sidebar panels when available", async (t) => {
+  dom(t);
+  const h = mockUI();
+  let leftPanelRegistered = 0;
+  let rightTab: any;
+  let rightRegistrations = 0;
+  let paramsListener: ((params: unknown) => void) | undefined;
+  const openedTabs: { id: string; options: unknown }[] = [];
+  const shell = document.createElement("div");
+  shell.setAttribute("data-composer-card", "");
+  shell.innerHTML =
+    '<textarea></textarea><button aria-label="Send message"></button>';
+  document.body.append(shell);
+  const input = shell.querySelector("textarea")!;
+  const web = await import(
+    new URL("../dist/web/index.mjs", import.meta.url).href
+  );
+  const dispose = await web.activate({
+    ...h.api,
+    assets: {
+      url: (p: string) => `/api/extensions/assets/the-althing/a/b/${p}`,
+    },
+    track() {},
+    panels: {
+      register: () => {
+        leftPanelRegistered++;
+        return () => leftPanelRegistered--;
+      },
+    },
+    rightSidebar: {
+      registerTab: (tab: any) => {
+        rightTab = tab;
+        rightRegistrations++;
+        return () => rightRegistrations--;
+      },
+      openTab: (id: string, options?: unknown) => {
+        openedTabs.push({ id, options });
+        return true;
+      },
+      toggleTab: () => true,
+    },
+  });
+  try {
+    assert.equal(leftPanelRegistered, 0);
+    assert.equal(rightRegistrations, 1);
+    assert.equal(rightTab.id, "the-althing");
+    assert.equal(rightTab.title["zh-CN"], "议事厅");
+    assert.equal(rightTab.showInGuide, true);
+    assert.equal(rightTab.pinInStrip, true);
+    assert.equal(
+      rightTab.icon,
+      "/api/extensions/assets/the-althing/a/b/assets/icon.png",
+    );
+
+    const root = document.createElement("div");
+    document.body.append(root);
+    const tabCtrl = new AbortController();
+    const unmount = rightTab.render(root, {
+      signal: tabCtrl.signal,
+      tabId: "rt-1",
+      sessionId: "s-1",
+      params: { althingMode: true, commandTopic: "Sidebar topic" },
+      onParamsChange: (cb: (params: unknown) => void) => {
+        paramsListener = cb;
+        return () => {
+          paramsListener = undefined;
+        };
+      },
+      setTitle() {},
+      close() {},
+    });
+    await eventually(() =>
+      query(root).getByRole("heading", { name: "Convene a council", level: 1 }),
+    );
+    assert.equal(
+      (query(root).getByLabelText("Title") as HTMLTextAreaElement).value,
+      "Sidebar topic",
+    );
+    paramsListener?.({ althingMode: true, commandTopic: "Updated topic" });
+    await eventually(
+      () =>
+        (query(root).getByLabelText("Title") as HTMLTextAreaElement).value ===
+        "Updated topic",
+    );
+
+    // /althing command routes into the right sidebar tab when openTab succeeds.
+    input.value = "Quick council /althing";
+    fireEvent.input(input);
+    assert.equal(fireEvent.keyDown(input, { key: "Enter" }), false);
+    assert.equal(openedTabs.length, 1);
+    assert.equal(openedTabs[0].id, "the-althing");
+    assert.equal(
+      (openedTabs[0].options as any)?.params?.commandTopic,
+      "Quick council",
+    );
+    assert.equal(document.querySelector("[data-althing-web-workspace]"), null);
+
+    unmount();
+    assert.equal(root.childElementCount, 0);
+  } finally {
+    dispose();
+  }
+  assert.equal(rightRegistrations, 0);
+  assert.equal(h.listeners.size, 0);
 });

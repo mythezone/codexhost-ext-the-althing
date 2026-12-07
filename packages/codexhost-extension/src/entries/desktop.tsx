@@ -31,6 +31,8 @@ type Desktop = HostApi & {
       parent: Element,
       position?: "prepend" | "append" | "before" | "after",
     ) => void;
+    mark?: (target: Element, name: string) => void;
+    unmark?: (target: Element, name: string) => void;
   };
   sidebar: {
     observeRows: (cb: (rows: readonly SidebarRowLike[]) => void) => () => void;
@@ -74,7 +76,9 @@ declare const define: (extension: {
 
 const sidebar = SIDEBAR_SCROLL_SELECTOR,
   rail = NAV_RAIL_SELECTOR,
-  owned = "[data-althing-owned]";
+  owned = "[data-althing-owned]",
+  agentIconSelector = "[data-codexhost-sidebar-agent-icon]",
+  markerPrefix = "data-cx-the-althing-";
 const foreign = [
   "children",
   "toggle",
@@ -110,23 +114,20 @@ function icon(size = 16) {
   return svg;
 }
 
-function threadRowAnchor(row: HTMLElement): {
+function threadRowAnchor(
+  row: HTMLElement,
+  isHorizontalFlex: (el: Element) => boolean,
+): {
   target: Element;
-  position: "before" | "after";
+  position: "before";
 } | null {
-  const agentIcon = row.querySelector("[data-codexhost-sidebar-agent-icon]");
-  if (agentIcon) return { target: agentIcon, position: "after" };
   const titleTrigger = row.querySelector<HTMLElement>(
     "[data-thread-title-trigger]",
   );
   if (titleTrigger) {
-    const view = row.ownerDocument.defaultView;
-    const style = titleTrigger.parentElement
-      ? view?.getComputedStyle?.(titleTrigger.parentElement)
-      : null;
     if (
-      style?.display?.includes("flex") &&
-      !style.flexDirection.startsWith("column")
+      titleTrigger.parentElement &&
+      isHorizontalFlex(titleTrigger.parentElement)
     ) {
       return { target: titleTrigger, position: "before" };
     }
@@ -187,12 +188,18 @@ function activate(api: Desktop) {
     expanded = new Map<string, boolean>(),
     expandedTopics = new Map<string, boolean>(),
     decoratedMainRows = new Set<HTMLElement>(),
+    fallbackThreadIconRows = new Set<HTMLElement>(),
     foldedRows = new Set<HTMLElement>(),
     councilSubRows = new Set<HTMLElement>(),
     fallbackTitleEls = new Set<HTMLElement>(),
     resolvedThreadTitles = new Map<string, string>(),
     requestedThreadTitles = new Set<string>(),
     markedReadThreads = new Set<string>();
+  let styleMetricsCache = new WeakMap<
+      Element,
+      { fontSize: string; minHeight: string; borderRadius: string }
+    >(),
+    horizontalFlexCache = new WeakMap<Element, boolean>();
   let overlay: HTMLElement | undefined,
     unmount: (() => void) | undefined,
     resize: ResizeObserver | undefined,
@@ -202,6 +209,66 @@ function activate(api: Desktop) {
     lastCatalogRefresh = 0,
     titleBatchTimer: ReturnType<typeof setTimeout> | undefined;
   const queuedTitleIds = new Set<string>();
+
+  function clearLayoutCaches() {
+    styleMetricsCache = new WeakMap();
+    horizontalFlexCache = new WeakMap();
+  }
+
+  function isHorizontalFlexCached(el: Element): boolean {
+    const cached = horizontalFlexCache.get(el);
+    if (cached !== undefined) return cached;
+    const view = el.ownerDocument?.defaultView;
+    const style = view?.getComputedStyle?.(el);
+    const result = Boolean(
+      style?.display?.includes("flex") &&
+        !style.flexDirection.startsWith("column"),
+    );
+    horizontalFlexCache.set(el, result);
+    return result;
+  }
+
+  function readStyleMetrics(el: Element): {
+    fontSize: string;
+    minHeight: string;
+    borderRadius: string;
+  } {
+    const cached = styleMetricsCache.get(el);
+    if (cached) return cached;
+    const style = el.ownerDocument?.defaultView?.getComputedStyle?.(el);
+    const metrics = {
+      fontSize: style?.fontSize || "",
+      minHeight: style?.minHeight || "",
+      borderRadius: style?.borderRadius || "",
+    };
+    styleMetricsCache.set(el, metrics);
+    return metrics;
+  }
+
+  function markNative(el: Element, name: string) {
+    const attr = markerPrefix + name;
+    if (el.hasAttribute(attr)) return;
+    if (
+      typeof api.dom.mark === "function" &&
+      !api.signal.aborted &&
+      !ctrl.signal.aborted
+    ) {
+      api.dom.mark(el, name);
+    } else {
+      el.setAttribute(attr, "");
+    }
+  }
+
+  function unmarkNative(el: Element, name: string) {
+    const attr = markerPrefix + name;
+    if (!el.hasAttribute(attr)) return;
+    if (typeof api.dom.unmark === "function") {
+      // desktop-extension-api.ts throws AbortError once api.signal is aborted and reclaim() removes all marks.
+      if (!api.signal.aborted) api.dom.unmark(el, name);
+    } else {
+      el.removeAttribute(attr);
+    }
+  }
 
   function queueThreadTitleFetch(threadId: string) {
     if (
@@ -268,8 +335,12 @@ function activate(api: Desktop) {
     localize(resolveLocale(hostLocale, preference), en, zh);
 
   function syncTopSelected() {
-    if (overlay) top.setAttribute("aria-current", "page");
-    else top.removeAttribute("aria-current");
+    const current = top.getAttribute("aria-current");
+    if (overlay) {
+      if (current !== "page") top.setAttribute("aria-current", "page");
+    } else if (current !== null) {
+      top.removeAttribute("aria-current");
+    }
   }
 
   function close() {
@@ -283,13 +354,36 @@ function activate(api: Desktop) {
     syncTopSelected();
   }
 
-  function place() {
-    if (!overlay) return;
+  function measureOverlayPlacement(): {
+    nodes: Element[];
+    left: string;
+    top: string;
+  } | null {
+    if (!overlay) return null;
     const scroll = document.querySelector(sidebar),
       nodes = [
         scroll?.closest("aside") || scroll,
         document.querySelector(rail),
       ].filter((n): n is Element => !!n);
+    const bounds = nodes
+      .map((n) => n.getBoundingClientRect())
+      .filter((b) => b.width > 0 && b.height > 0);
+    return {
+      nodes,
+      left: Math.max(0, ...bounds.map((b) => b.right)) + "px",
+      top:
+        Math.max(
+          0,
+          Math.min(...(bounds.length ? bounds.map((b) => b.top) : [0])),
+        ) + "px",
+    };
+  }
+
+  function applyOverlayPlacement(
+    metrics: { nodes: Element[]; left: string; top: string } | null,
+  ) {
+    if (!overlay || !metrics) return;
+    const { nodes, left, top: topPos } = metrics;
     if (
       nodes.length !== measured.length ||
       nodes.some((n, i) => n !== measured[i])
@@ -298,15 +392,12 @@ function activate(api: Desktop) {
       for (const n of nodes) resize?.observe(n);
       measured = nodes;
     }
-    const bounds = nodes
-      .map((n) => n.getBoundingClientRect())
-      .filter((b) => b.width > 0 && b.height > 0);
-    overlay.style.left = Math.max(0, ...bounds.map((b) => b.right)) + "px";
-    overlay.style.top =
-      Math.max(
-        0,
-        Math.min(...(bounds.length ? bounds.map((b) => b.top) : [0])),
-      ) + "px";
+    if (overlay.style.left !== left) overlay.style.left = left;
+    if (overlay.style.top !== topPos) overlay.style.top = topPos;
+  }
+
+  function place() {
+    applyOverlayPlacement(measureOverlayPlacement());
   }
 
   function open(destination: Destination) {
@@ -380,15 +471,24 @@ function activate(api: Desktop) {
       .catch(() => {});
   }
 
-  function applySampledStyle(target: HTMLElement, source: Element | null) {
-    if (!source) return;
-    const style = window.getComputedStyle(source);
-    if (style.fontSize && target.style.fontSize !== style.fontSize) {
-      target.style.fontSize = style.fontSize;
-    }
-  }
+  type ThreadDecorationPlan = {
+    mainByThread: Map<string, Card>;
+    subThreadMap: Map<
+      string,
+      { label: string; harnessId: string; topic: Card }
+    >;
+    rowPairs: Map<HTMLElement, string>;
+    activeComposerId: string;
+    rowHasAgentIcon: Map<HTMLElement, boolean>;
+    fallbackAnchors: Map<
+      HTMLElement,
+      { target: Element; position: "before" } | null
+    >;
+  };
 
-  function syncThreadDecorations(scroll: Element | null) {
+  function collectThreadDecorationPlan(
+    scroll: Element | null,
+  ): ThreadDecorationPlan {
     const mainByThread = new Map<string, Card>();
     const subThreadMap = new Map<
       string,
@@ -450,6 +550,40 @@ function activate(api: Desktop) {
         ?.getAttribute("data-above-composer-conversation-id"),
     );
 
+    const rowHasAgentIcon = new Map<HTMLElement, boolean>();
+    const fallbackAnchors = new Map<
+      HTMLElement,
+      { target: Element; position: "before" } | null
+    >();
+    for (const [el, normId] of rowPairs) {
+      if (!mainByThread.has(normId)) continue;
+      const hasAgentIcon = Boolean(el.querySelector(agentIconSelector));
+      rowHasAgentIcon.set(el, hasAgentIcon);
+      if (!hasAgentIcon) {
+        fallbackAnchors.set(el, threadRowAnchor(el, isHorizontalFlexCached));
+      }
+    }
+
+    return {
+      mainByThread,
+      subThreadMap,
+      rowPairs,
+      activeComposerId,
+      rowHasAgentIcon,
+      fallbackAnchors,
+    };
+  }
+
+  function syncThreadDecorations(plan: ThreadDecorationPlan) {
+    const {
+      mainByThread,
+      subThreadMap,
+      rowPairs,
+      activeComposerId,
+      rowHasAgentIcon,
+      fallbackAnchors,
+    } = plan;
+
     const nextMain = new Set<HTMLElement>();
     const mainTopicByRow = new Map<HTMLElement, Card>();
     const nextFolded = new Set<HTMLElement>();
@@ -463,11 +597,21 @@ function activate(api: Desktop) {
       if (!mainTopic) continue;
       nextMain.add(el);
       mainTopicByRow.set(el, mainTopic);
-      if (el.dataset.althingMainThread !== mainTopic.id) {
-        el.dataset.althingMainThread = mainTopic.id;
+      markNative(el, "main-thread");
+
+      if (rowHasAgentIcon.get(el)) {
+        // Host [data-codexhost-sidebar-agent-icon] is present: CSS ::before swaps the icon
+        // without touching Host DOM or breaking agentIcon.nextElementSibling === titleTrigger.
+        if (fallbackThreadIconRows.has(el)) {
+          fallbackThreadIconRows.delete(el);
+          el.querySelector('[data-althing-owned="thread-icon"]')?.remove();
+        }
+        continue;
       }
-      const anchor = threadRowAnchor(el);
+
+      const anchor = fallbackAnchors.get(el) ?? null;
       if (anchor) {
+        fallbackThreadIconRows.add(el);
         const existing = el.querySelector<HTMLElement>(
           '[data-althing-owned="thread-icon"]',
         );
@@ -479,6 +623,8 @@ function activate(api: Desktop) {
         const tip = `${althingLabel} · ${mainTopic.title}`;
         if (badge.getAttribute("aria-label") !== tip) {
           badge.setAttribute("aria-label", tip);
+        }
+        if (badge.title !== tip) {
           badge.title = tip;
         }
         if (!isAlreadyMounted(badge, anchor.target, anchor.position)) {
@@ -503,9 +649,7 @@ function activate(api: Desktop) {
 
       // Mark every council sub-agent row as read by default (CSS suppresses unread dot/bold + optional host API).
       nextCouncilSubs.add(el);
-      if (el.dataset.althingCouncilSubthread !== "true") {
-        el.dataset.althingCouncilSubthread = "true";
-      }
+      markNative(el, "council-subthread");
       markSubthreadRead(normId);
 
       // Fill missing/placeholder titles (e.g. native codex child threads whose thread/list omits title).
@@ -522,7 +666,7 @@ function activate(api: Desktop) {
             queueThreadTitleFetch(normId);
             const agentAttr =
               el
-                .querySelector("[data-codexhost-sidebar-agent-icon]")
+                .querySelector(agentIconSelector)
                 ?.getAttribute("data-codexhost-sidebar-agent-icon") || "";
             const seatLabel = agentAttr
               ? agentAttr[0].toUpperCase() + agentAttr.slice(1)
@@ -532,14 +676,16 @@ function activate(api: Desktop) {
               : seatLabel;
           }
           nextFallbackTitleEls.add(titleEl);
-          const mode = rawTitle ? "placeholder" : "empty";
+          if (rawTitle) {
+            unmarkNative(titleEl, "empty-title");
+            markNative(titleEl, "placeholder-title");
+          } else {
+            unmarkNative(titleEl, "placeholder-title");
+            markNative(titleEl, "empty-title");
+          }
           if (titleEl.dataset.althingFallbackTitle !== fallback) {
             titleEl.dataset.althingFallbackTitle = fallback;
           }
-          if (titleEl.dataset.althingEmptyTitle !== mode) {
-            titleEl.dataset.althingEmptyTitle = mode;
-          }
-          if (!el.title) el.title = fallback;
         }
       }
 
@@ -556,9 +702,7 @@ function activate(api: Desktop) {
             !candidate.querySelector(owned)
           ) {
             nextFolded.add(candidate);
-            if (candidate.dataset.althingFoldedSubthread !== "true") {
-              candidate.dataset.althingFoldedSubthread = "true";
-            }
+            markNative(candidate, "folded-subthread");
           }
         }
       }
@@ -566,7 +710,8 @@ function activate(api: Desktop) {
 
     for (const el of decoratedMainRows) {
       if (!nextMain.has(el)) {
-        delete el.dataset.althingMainThread;
+        unmarkNative(el, "main-thread");
+        fallbackThreadIconRows.delete(el);
         el.querySelector('[data-althing-owned="thread-icon"]')?.remove();
       }
     }
@@ -575,7 +720,7 @@ function activate(api: Desktop) {
 
     for (const el of foldedRows) {
       if (!nextFolded.has(el)) {
-        delete el.dataset.althingFoldedSubthread;
+        unmarkNative(el, "folded-subthread");
       }
     }
     foldedRows.clear();
@@ -583,7 +728,7 @@ function activate(api: Desktop) {
 
     for (const el of councilSubRows) {
       if (!nextCouncilSubs.has(el)) {
-        delete el.dataset.althingCouncilSubthread;
+        unmarkNative(el, "council-subthread");
       }
     }
     councilSubRows.clear();
@@ -592,7 +737,8 @@ function activate(api: Desktop) {
     for (const el of fallbackTitleEls) {
       if (!nextFallbackTitleEls.has(el)) {
         delete el.dataset.althingFallbackTitle;
-        delete el.dataset.althingEmptyTitle;
+        unmarkNative(el, "empty-title");
+        unmarkNative(el, "placeholder-title");
       }
     }
     fallbackTitleEls.clear();
@@ -602,62 +748,143 @@ function activate(api: Desktop) {
   function update() {
     frame = 0;
     if (ctrl.signal.aborted) return;
-    place();
+
+    // Phase 1: Pure DOM / layout reads before any writes to avoid style/layout thrashing.
+    const overlayMetrics = measureOverlayPlacement();
     const scroll = document.querySelector(sidebar),
-      placement = findTopPlacement(document, owned, foreign);
-    syncThreadDecorations(scroll);
+      placement = findTopPlacement(document, owned, foreign, {
+        isHorizontalFlex: isHorizontalFlexCached,
+      });
+    const decorationPlan = collectThreadDecorationPlan(scroll);
+
+    let fontSize = "",
+      topFontSize = "",
+      styleSourceMetrics: {
+        fontSize: string;
+        minHeight: string;
+        borderRadius: string;
+      } | null = null;
+    const title = translate("The Althing", "议事厅"),
+      n = cards.filter(activeCouncil).length;
+    const visible = new Set<Element>(),
+      seen = new Set<string>();
+    let candidates = new Map<Element, Project>(),
+      topicsByProject = new Map<string, Card[]>(),
+      mountSpecs = new Map<
+        Element,
+        { target: Element; position: "after" | "append" }
+      >();
+
+    if (placement) {
+      const sampleParent =
+        scroll || placement.anchor.parentElement || placement.anchor;
+      const nativeLabel =
+        sampleParent.querySelector("[data-thread-title]") ||
+        sampleParent.querySelector(ROW_SELECTOR) ||
+        placement.styleSource ||
+        sampleParent.querySelector(
+          "[data-app-action-sidebar-project-row],[data-sidebar-destination]",
+        );
+      fontSize = nativeLabel ? readStyleMetrics(nativeLabel).fontSize : "";
+      if (!placement.compact) {
+        const topSampleSource = placement.styleSource || nativeLabel;
+        topFontSize = topSampleSource
+          ? readStyleMetrics(topSampleSource).fontSize
+          : "";
+        styleSourceMetrics = placement.styleSource
+          ? readStyleMetrics(placement.styleSource)
+          : null;
+      }
+
+      const catalog = new Map<string, Project>();
+      for (const c of cards)
+        if (c.projectCwd)
+          catalog.set(workspaceKey(c.projectCwd), {
+            cwd: c.projectCwd,
+            name: c.projectLabel || c.projectCwd.split(/[\\/]/).pop()!,
+          });
+      for (const p of projects) catalog.set(workspaceKey(p.cwd), p);
+
+      candidates = scroll
+        ? findProjectAnchors(scroll, rows, threads, catalog, owned, foreign)
+        : new Map<Element, Project>();
+
+      known = [...catalog.values()];
+
+      const matchedProjects: Project[] = [];
+      const seenMatched = new Set<string>();
+      for (const p of candidates.values()) {
+        const k = workspaceKey(p.cwd);
+        if (!seenMatched.has(k)) {
+          seenMatched.add(k);
+          matchedProjects.push(p);
+        }
+      }
+      topicsByProject = assignTopicsToProjects(cards, matchedProjects);
+      if (groupsEnabled) {
+        const seenRead = new Set<string>();
+        for (const [anchor, p] of candidates) {
+          const key = workspaceKey(p.cwd);
+          if (seenRead.has(key)) continue;
+          const topics = topicsByProject.get(key) ?? [];
+          if (!topics.length) continue;
+          seenRead.add(key);
+          mountSpecs.set(
+            anchor,
+            mountTargetForProjectAnchor(
+              anchor,
+              ROW_SELECTOR,
+              isHorizontalFlexCached,
+            ),
+          );
+        }
+      }
+    }
+
+    // Phase 2: Pure DOM writes with equality guards.
+    applyOverlayPlacement(overlayMetrics);
+    syncThreadDecorations(decorationPlan);
     if (!placement) {
-      top.remove();
+      if (top.isConnected) top.remove();
       for (const { box } of groups.values()) box.remove();
       groups.clear();
       return;
     }
 
-    const title = translate("The Althing", "议事厅"),
-      n = cards.filter(activeCouncil).length;
-    const sampleParent = scroll || placement.anchor.parentElement || placement.anchor;
-    const nativeLabel =
-      sampleParent.querySelector("[data-thread-title]") ||
-      sampleParent.querySelector(ROW_SELECTOR) ||
-      placement.styleSource ||
-      sampleParent.querySelector(
-        "[data-app-action-sidebar-project-row],[data-sidebar-destination]",
-      );
-    const fontSize = nativeLabel
-      ? window.getComputedStyle(nativeLabel).fontSize
-      : "";
-
     if (topVisibility === "always" || (topVisibility === "active" && n > 0)) {
       if (placement.compact) {
-        top.dataset.althingCompact = "true";
-        top.style.fontSize = "";
-        top.style.minHeight = "";
-        top.style.borderRadius = "";
+        if (top.dataset.althingCompact !== "true")
+          top.dataset.althingCompact = "true";
+        if (top.style.fontSize !== "") top.style.fontSize = "";
+        if (top.style.minHeight !== "") top.style.minHeight = "";
+        if (top.style.borderRadius !== "") top.style.borderRadius = "";
       } else {
-        delete top.dataset.althingCompact;
-        applySampledStyle(top, placement.styleSource || nativeLabel);
-        if (placement.styleSource) {
-          const navStyle = window.getComputedStyle(placement.styleSource);
+        if (top.dataset.althingCompact !== undefined)
+          delete top.dataset.althingCompact;
+        if (topFontSize && top.style.fontSize !== topFontSize) {
+          top.style.fontSize = topFontSize;
+        }
+        if (styleSourceMetrics) {
           if (
-            navStyle.minHeight &&
-            navStyle.minHeight !== "0px" &&
-            top.style.minHeight !== navStyle.minHeight
+            styleSourceMetrics.minHeight &&
+            styleSourceMetrics.minHeight !== "0px" &&
+            top.style.minHeight !== styleSourceMetrics.minHeight
           ) {
-            top.style.minHeight = navStyle.minHeight;
+            top.style.minHeight = styleSourceMetrics.minHeight;
           }
           if (
-            navStyle.borderRadius &&
-            navStyle.borderRadius !== "0px" &&
-            top.style.borderRadius !== navStyle.borderRadius
+            styleSourceMetrics.borderRadius &&
+            styleSourceMetrics.borderRadius !== "0px" &&
+            top.style.borderRadius !== styleSourceMetrics.borderRadius
           ) {
-            top.style.borderRadius = navStyle.borderRadius;
+            top.style.borderRadius = styleSourceMetrics.borderRadius;
           }
         }
       }
       if (!isAlreadyMounted(top, placement.anchor, placement.position)) {
         api.dom.mount(top, placement.anchor, placement.position);
       }
-    } else {
+    } else if (top.isConnected) {
       top.remove();
     }
 
@@ -665,42 +892,17 @@ function activate(api: Desktop) {
     if (topText.textContent !== title) topText.textContent = title;
     if (top.getAttribute("aria-label") !== tipText) {
       top.setAttribute("aria-label", tipText);
+    }
+    if (top.title !== tipText) {
       top.title = tipText;
     }
     if (pill.hidden !== !n) pill.hidden = !n;
     const pillText = n ? String(n) : "";
     if (pill.textContent !== pillText) pill.textContent = pillText;
-    pill.title = translate("Active councils", "活跃议题");
+    const pillTitle = translate("Active councils", "活跃议题");
+    if (pill.title !== pillTitle) pill.title = pillTitle;
     syncTopSelected();
 
-    const catalog = new Map<string, Project>();
-    for (const c of cards)
-      if (c.projectCwd)
-        catalog.set(workspaceKey(c.projectCwd), {
-          cwd: c.projectCwd,
-          name: c.projectLabel || c.projectCwd.split(/[\\/]/).pop()!,
-        });
-    for (const p of projects) catalog.set(workspaceKey(p.cwd), p);
-
-    const candidates = scroll
-      ? findProjectAnchors(scroll, rows, threads, catalog, owned, foreign)
-      : new Map<Element, Project>();
-
-    known = [...catalog.values()];
-
-    const matchedProjects: Project[] = [];
-    const seenMatched = new Set<string>();
-    for (const p of candidates.values()) {
-      const k = workspaceKey(p.cwd);
-      if (!seenMatched.has(k)) {
-        seenMatched.add(k);
-        matchedProjects.push(p);
-      }
-    }
-    const topicsByProject = assignTopicsToProjects(cards, matchedProjects);
-
-    const visible = new Set<Element>(),
-      seen = new Set<string>();
     for (const [anchor, p] of candidates) {
       if (!groupsEnabled) break;
       const key = workspaceKey(p.cwd);
@@ -731,7 +933,7 @@ function activate(api: Desktop) {
           ]),
         ]),
       ]);
-      const mountSpec = mountTargetForProjectAnchor(anchor, ROW_SELECTOR);
+      const mountSpec = mountSpecs.get(anchor)!;
       let g = groups.get(anchor);
       if (
         !g?.box.isConnected ||
@@ -872,11 +1074,26 @@ function activate(api: Desktop) {
   }
 
   const sidebarRegion = "aside," + sidebar + "," + rail;
+  const isIgnoredSidebarChild = (n: Node, target: Element) => {
+    if (!(n instanceof Element)) return false;
+    if (n.matches(owned) || n.matches(foreign)) return true;
+    if (n.matches(agentIconSelector)) {
+      if (fallbackThreadIconRows.size === 0) return true;
+      const row = target.closest<HTMLElement>(ROW_SELECTOR);
+      return !row || !fallbackThreadIconRows.has(row);
+    }
+    return false;
+  };
   const mutations = new MutationObserver((changes) => {
     if (
       changes.some((c) => {
         const target = c.target as Element;
-        if (target.closest?.(owned)) return false;
+        if (
+          target.closest?.(owned) ||
+          target.closest?.(foreign) ||
+          target.closest?.(agentIconSelector)
+        )
+          return false;
         if (
           c.type === "attributes" &&
           c.attributeName === "data-above-composer-conversation-id"
@@ -886,11 +1103,13 @@ function activate(api: Desktop) {
         if (target.closest?.(sidebarRegion))
           return (
             c.type === "attributes" ||
-            changed.some((n) => !(n instanceof Element && n.matches(owned)))
+            !changed.every((n) => isIgnoredSidebarChild(n, target))
           );
         return changed.some(
           (n) =>
             n instanceof Element &&
+            !n.matches(owned) &&
+            !n.matches(foreign) &&
             (n.matches(sidebarRegion) || n.querySelector(sidebarRegion)),
         );
       })
@@ -995,6 +1214,7 @@ function activate(api: Desktop) {
 
   const offAppearance = listenAppearance(api, document, (loc) => {
     hostLocale = loc;
+    clearLayoutCaches();
     offCommand.refreshLabel();
     schedule();
   });
@@ -1049,6 +1269,7 @@ function activate(api: Desktop) {
   }
 
   const onResize = () => {
+    clearLayoutCaches();
     place();
     schedule();
   };
@@ -1075,21 +1296,23 @@ function activate(api: Desktop) {
     offAppearance();
     top.remove();
     for (const el of decoratedMainRows) {
-      delete el.dataset.althingMainThread;
+      unmarkNative(el, "main-thread");
       el.querySelector('[data-althing-owned="thread-icon"]')?.remove();
     }
     decoratedMainRows.clear();
+    fallbackThreadIconRows.clear();
     for (const el of foldedRows) {
-      delete el.dataset.althingFoldedSubthread;
+      unmarkNative(el, "folded-subthread");
     }
     foldedRows.clear();
     for (const el of councilSubRows) {
-      delete el.dataset.althingCouncilSubthread;
+      unmarkNative(el, "council-subthread");
     }
     councilSubRows.clear();
     for (const el of fallbackTitleEls) {
       delete el.dataset.althingFallbackTitle;
-      delete el.dataset.althingEmptyTitle;
+      unmarkNative(el, "empty-title");
+      unmarkNative(el, "placeholder-title");
     }
     fallbackTitleEls.clear();
     for (const { box } of groups.values()) box.remove();

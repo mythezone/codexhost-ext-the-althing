@@ -187,10 +187,23 @@ function findPinnedHeader(
   return null;
 }
 
+export type TopPlacementOptions = {
+  isHorizontalFlex?: (el: Element) => boolean;
+};
+
+function defaultIsHorizontalFlex(el: Element): boolean {
+  const view = el.ownerDocument?.defaultView;
+  const style = view?.getComputedStyle?.(el);
+  return Boolean(
+    style?.display?.includes("flex") && !style.flexDirection.startsWith("column"),
+  );
+}
+
 function topNavRowContainer(
   item: HTMLElement,
   boundary: Element,
   peer?: Element | null,
+  isHorizontalFlex: (el: Element) => boolean = defaultIsHorizontalFlex,
 ): Element {
   let cursor: HTMLElement = item;
   for (let depth = 0; depth < 3; depth++) {
@@ -203,11 +216,8 @@ function topNavRowContainer(
     const role = parent.getAttribute("role");
     const isListItem = tag === "li" || role === "listitem";
     const singleChild = parent.childElementCount === 1;
-    const view = parent.ownerDocument.defaultView;
-    const style = view?.getComputedStyle?.(parent);
     const isHorizontalBar =
-      Boolean(style?.display?.includes("flex")) &&
-      !style?.flexDirection?.startsWith("column") &&
+      isHorizontalFlex(parent) &&
       parent.querySelectorAll(NAV_ITEM_SELECTOR).length <= 2;
     if (isListItem || singleChild || isHorizontalBar) {
       cursor = parent;
@@ -220,7 +230,16 @@ function topNavRowContainer(
 
 function isVisuallyHiddenElement(el: Element): boolean {
   if (el.classList?.contains("sr-only")) return true;
-  if (el.getAttribute("aria-hidden") === "true") return true;
+  if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true")
+    return true;
+  if (el instanceof HTMLElement) {
+    if (
+      el.style.display === "none" ||
+      el.style.visibility === "hidden" ||
+      el.style.opacity === "0"
+    )
+      return true;
+  }
   const view = el.ownerDocument?.defaultView;
   const style = view?.getComputedStyle?.(el);
   if (!style) return false;
@@ -314,6 +333,7 @@ function findRailPlacement(
   rail: HTMLElement,
   ownedSelector: string,
   foreignSelector: string,
+  isHorizontalFlex: (el: Element) => boolean = defaultIsHorizontalFlex,
 ): TopPlacement {
   const { botItem, newChatItem, firstNavItem } = findNavItemsIn(
     rail,
@@ -322,11 +342,21 @@ function findRailPlacement(
     null,
   );
   if (botItem) {
-    const anchor = topNavRowContainer(botItem, rail, newChatItem);
+    const anchor = topNavRowContainer(
+      botItem,
+      rail,
+      newChatItem,
+      isHorizontalFlex,
+    );
     return { anchor, position: "after", styleSource: botItem, compact: true };
   }
   if (newChatItem) {
-    const anchor = topNavRowContainer(newChatItem, rail, null);
+    const anchor = topNavRowContainer(
+      newChatItem,
+      rail,
+      null,
+      isHorizontalFlex,
+    );
     return {
       anchor,
       position: "after",
@@ -369,24 +399,26 @@ export function findTopPlacement(
   doc: Document,
   ownedSelector: string,
   foreignSelector: string,
+  options: TopPlacementOptions = {},
 ): TopPlacement | null {
+  const isHorizontalFlex = options.isHorizontalFlex ?? defaultIsHorizontalFlex;
   const scroll = doc.querySelector<HTMLElement>(SIDEBAR_SCROLL_SELECTOR);
   const aside = scroll?.closest<HTMLElement>("aside") || null;
   const rail = doc.querySelector<HTMLElement>(NAV_RAIL_SELECTOR);
   const rawSidebarRoot = aside || scroll;
-  const railRect = rail?.getBoundingClientRect?.();
-  const sidebarRect = rawSidebarRoot?.getBoundingClientRect?.();
-  const sidebarHidden = Boolean(
-    rawSidebarRoot &&
-      rail &&
-      railRect &&
-      railRect.width > 0 &&
-      sidebarRect &&
-      sidebarRect.width === 0,
-  );
+  let sidebarHidden = false;
+  if (rawSidebarRoot && rail) {
+    const railRect = rail.getBoundingClientRect?.();
+    const sidebarRect = rawSidebarRoot.getBoundingClientRect?.();
+    sidebarHidden = Boolean(
+      railRect && railRect.width > 0 && sidebarRect && sidebarRect.width === 0,
+    );
+  }
   const sidebarRoot = sidebarHidden ? null : rawSidebarRoot;
   if (!sidebarRoot) {
-    return rail ? findRailPlacement(rail, ownedSelector, foreignSelector) : null;
+    return rail
+      ? findRailPlacement(rail, ownedSelector, foreignSelector, isHorizontalFlex)
+      : null;
   }
 
   const pinnedHeader = findPinnedHeader(
@@ -402,7 +434,12 @@ export function findTopPlacement(
   );
 
   if (botItem) {
-    const anchor = topNavRowContainer(botItem, sidebarRoot, newChatItem);
+    const anchor = topNavRowContainer(
+      botItem,
+      sidebarRoot,
+      newChatItem,
+      isHorizontalFlex,
+    );
     return {
       anchor,
       position: "after",
@@ -412,7 +449,12 @@ export function findTopPlacement(
   }
 
   if (newChatItem) {
-    const anchor = topNavRowContainer(newChatItem, sidebarRoot, null);
+    const anchor = topNavRowContainer(
+      newChatItem,
+      sidebarRoot,
+      null,
+      isHorizontalFlex,
+    );
     return {
       anchor,
       position: "after",
@@ -424,7 +466,12 @@ export function findTopPlacement(
   if (rail && !sidebarRoot.contains(rail)) {
     const railItems = findNavItemsIn(rail, ownedSelector, foreignSelector, null);
     if (railItems.botItem || railItems.newChatItem) {
-      return findRailPlacement(rail, ownedSelector, foreignSelector);
+      return findRailPlacement(
+        rail,
+        ownedSelector,
+        foreignSelector,
+        isHorizontalFlex,
+      );
     }
   }
 
@@ -693,20 +740,19 @@ export function assignTopicsToProjects<T extends { projectCwd: string }>(
 export function mountTargetForProjectAnchor(
   anchor: Element,
   rowSelector = ROW_SELECTOR,
+  isHorizontalFlex: (el: Element) => boolean = defaultIsHorizontalFlex,
 ): { target: Element; position: "after" | "append" } {
   if (anchor.querySelector(rowSelector)) {
     return { target: anchor, position: "append" };
   }
   const parent = anchor.parentElement;
-  if (parent && !parent.querySelector(rowSelector) && !parent.querySelector('[role="list"]')) {
-    const view = parent.ownerDocument.defaultView;
-    const style = view?.getComputedStyle?.(parent);
-    if (
-      style?.display?.includes("flex") &&
-      !style.flexDirection.startsWith("column")
-    ) {
-      return { target: parent, position: "after" };
-    }
+  if (
+    parent &&
+    !parent.querySelector(rowSelector) &&
+    !parent.querySelector('[role="list"]') &&
+    isHorizontalFlex(parent)
+  ) {
+    return { target: parent, position: "after" };
   }
   if (
     anchor.matches(

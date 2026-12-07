@@ -29,6 +29,9 @@ test("release passes the pinned marketplace validator, matches dist and links bo
     assert.ok((await stat("dist/" + input)).size < 2 * 1024 * 1024);
   for (const style of [m.page.style, m.web.style, m.desktop.style])
     assert.ok(files.get(style)!.length <= 256 * 1024);
+  assert.ok(files.get(m.page.style)!.length < 4 * 1024);
+  assert.ok(files.get(m.web.style)!.length < 4 * 1024);
+  assert.ok(!files.get(m.web.style)!.toString("utf8").includes(".althing-ext-root"));
   for (const [name, bytes] of files)
     if (name.endsWith(".webp")) {
       assert.equal(bytes.toString("ascii", 0, 4), "RIFF");

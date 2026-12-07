@@ -4,7 +4,16 @@
   bottom: 0;
   overflow: hidden;
   overscroll-behavior: contain;
-  background: var(--color-background-default, var(--color-token-bg-primary, light-dark(#fff, #202020)));
+  contain: layout style paint;
+  --cx-page-bg: var(--color-background-default, var(--color-token-bg-primary, light-dark(#fff, #202020)));
+  --cx-page-surface: var(--color-background-surface, light-dark(#f6f6f6, #262626));
+  --cx-page-text: var(--color-text-primary, var(--color-token-text-primary, CanvasText));
+  --cx-page-text-muted: var(--color-text-secondary, light-dark(#676767, #a1a1a1));
+  --cx-page-border: var(--color-border-default, light-dark(#dedede, #454545));
+  --cx-page-accent: var(--color-text-info, var(--color-accent, light-dark(#0b75d1, #339cff)));
+  --cx-page-danger: var(--color-text-danger, light-dark(#b42318, #f87171));
+  --cx-page-radius: 12px;
+  background: var(--cx-page-bg);
   z-index: 100;
   -webkit-app-region: no-drag;
 }
@@ -42,6 +51,10 @@ button[data-althing-owned="top"][aria-current="page"] {
     var(--color-token-list-hover, rgba(128, 128, 128, 0.14))
   );
 }
+button[data-althing-owned]:focus-visible {
+  outline: 2px solid var(--color-ring, Highlight);
+  outline-offset: -2px;
+}
 button[data-althing-owned="top"],
 [data-althing-owned="group"] {
   font-size: var(--text-sm, 13px);
@@ -50,11 +63,10 @@ button[data-althing-owned="top"],
   flex: none;
   border-radius: 10px;
   padding: 1px 6px;
-  background: #32825d;
-  color: white;
+  background: light-dark(#2d7452, #286e4f);
+  color: #fff;
   font-size: 11px;
   line-height: 1.4;
-  animation: althing-active 2s ease-in-out infinite;
 }
 
 /* Compact icon-only navigation rail (matches Codex Desktop native 36px rail icons + corner badge) */
@@ -72,7 +84,10 @@ button[data-althing-owned="top"][data-althing-compact="true"] {
   gap: 0;
   margin-inline: auto;
   border-radius: 12.5px;
-  color: var(--color-text-secondary-ghost, rgba(26, 28, 31, 0.55));
+  color: var(
+    --color-text-secondary-ghost,
+    var(--color-text-secondary, light-dark(rgba(26, 28, 31, 0.55), rgba(255, 255, 255, 0.62)))
+  );
   background: transparent;
   flex: 0 0 auto;
 }
@@ -117,9 +132,21 @@ button[data-althing-owned="top"][data-althing-compact="true"] > small:not([hidde
   box-shadow: 0 0 0 1.5px var(--color-background-default, var(--color-token-bg-primary, light-dark(#fff, #202020)));
 }
 
-/* Council main thread: replace native agent icon with Althing icon without mutating Host nodes */
-[data-althing-main-thread] [data-codexhost-sidebar-agent-icon] {
+/* Council main thread: keep native agent-icon span in-flow for sidebar-thread-tree toggle alignment and paint Althing emblem via ::before */
+[data-cx-the-althing-main-thread] [data-codexhost-sidebar-agent-icon] > * {
   display: none !important;
+}
+[data-cx-the-althing-main-thread] [data-codexhost-sidebar-agent-icon]::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  background-color: var(--color-text-success, light-dark(#2d7452, #6ac89c));
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M2 8 12 3l10 5v2H2zm3 4h3v7H5zm6 0h2v7h-2zm5 0h3v7h-3zM2 21h20v2H2z' fill='%23000'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M2 8 12 3l10 5v2H2zm3 4h3v7H5zm6 0h2v7h-2zm5 0h3v7h-3zM2 21h20v2H2z' fill='%23000'/%3E%3C/svg%3E")
+    center / contain no-repeat;
 }
 [data-althing-owned="thread-icon"] {
   display: inline-flex;
@@ -129,37 +156,37 @@ button[data-althing-owned="top"][data-althing-compact="true"] > small:not([hidde
   height: var(--icon-leading-size, 16px);
   flex: none;
   pointer-events: none;
-  color: light-dark(#2d7452, #6ac89c);
+  color: var(--color-text-success, light-dark(#2d7452, #6ac89c));
 }
 
 /* Hide redundant top-level council sub-agent rows (folded under their council / native tree) */
-[data-althing-folded-subthread="true"] {
+[data-cx-the-althing-folded-subthread] {
   display: none !important;
 }
 
 /* Council sub-agent threads default to read state & fill missing/unnamed titles without touching Host DOM */
-[data-althing-council-subthread="true"] [data-unread],
-[data-althing-council-subthread="true"] [data-unread-dot],
-[data-althing-council-subthread="true"] [data-unread-indicator],
-[data-althing-council-subthread="true"] [data-thread-unread],
-[data-althing-council-subthread="true"] [data-codexhost-unread],
-[data-althing-council-subthread="true"] [data-codexhost-sidebar-unread],
-[data-althing-council-subthread="true"] [aria-label*="unread" i],
-[data-althing-council-subthread="true"] [aria-label*="未读"],
-[data-althing-council-subthread="true"] .unread-dot,
-[data-althing-council-subthread="true"] .unread-badge {
+[data-cx-the-althing-council-subthread] [data-unread],
+[data-cx-the-althing-council-subthread] [data-unread-dot],
+[data-cx-the-althing-council-subthread] [data-unread-indicator],
+[data-cx-the-althing-council-subthread] [data-thread-unread],
+[data-cx-the-althing-council-subthread] [data-codexhost-unread],
+[data-cx-the-althing-council-subthread] [data-codexhost-sidebar-unread],
+[data-cx-the-althing-council-subthread] [aria-label*="unread" i],
+[data-cx-the-althing-council-subthread] [aria-label*="未读"],
+[data-cx-the-althing-council-subthread] .unread-dot,
+[data-cx-the-althing-council-subthread] .unread-badge {
   display: none !important;
 }
-[data-althing-council-subthread="true"]:not([data-active="true"]):not([aria-current]):not([aria-selected="true"]) [data-thread-title] {
+[data-cx-the-althing-council-subthread]:not([data-active="true"]):not([aria-current]):not([aria-selected="true"]) [data-thread-title] {
   font-weight: 400 !important;
 }
-[data-althing-empty-title="empty"]::after {
+[data-cx-the-althing-empty-title]::after {
   content: attr(data-althing-fallback-title);
 }
-[data-althing-empty-title="placeholder"] {
+[data-cx-the-althing-placeholder-title] {
   font-size: 0 !important;
 }
-[data-althing-empty-title="placeholder"]::after {
+[data-cx-the-althing-placeholder-title]::after {
   content: attr(data-althing-fallback-title);
   font-size: var(--text-sm, 13px);
 }
@@ -167,6 +194,7 @@ button[data-althing-owned="top"][data-althing-compact="true"] > small:not([hidde
 /* Project-level folded Althing group & nested collapsible council sub-agents */
 [data-althing-owned="group"] {
   margin-inline-start: 10px;
+  contain: layout style;
 }
 button[data-althing-owned="group-header"] {
   gap: 6px;
@@ -195,7 +223,7 @@ button[data-althing-owned="group-header"] > .althing-count {
   color: var(--color-text-secondary, inherit);
 }
 button[data-althing-owned="group-header"] > .althing-count[data-active="true"] {
-  background: #32825d;
+  background: light-dark(#2d7452, #286e4f);
   color: #fff;
 }
 button[data-althing-owned="group-header"] > .althing-caret {
@@ -268,12 +296,11 @@ button[data-althing-owned="sub-thread"] > .althing-sub-dot {
 }
 button[data-althing-owned="sub-thread"] > .althing-sub-dot[data-status="running"],
 button[data-althing-owned="sub-thread"] > .althing-sub-dot[data-status="queued"] {
-  background: #32825d;
+  background: var(--color-text-success, light-dark(#2d7452, #6ac89c));
   opacity: 1;
-  animation: althing-active 2s ease-in-out infinite;
 }
 button[data-althing-owned="sub-thread"] > .althing-sub-dot[data-status="failed"] {
-  background: #c94a38;
+  background: var(--color-text-danger, light-dark(#b42318, #f87171));
   opacity: 1;
 }
 button[data-althing-owned="sub-thread"] > .althing-sub-label {
@@ -300,15 +327,4 @@ button[data-althing-owned="sub-thread"] > .althing-sub-harness {
 }
 [data-althing-owned="group"] button[data-althing-owned="new"]:hover {
   opacity: 1;
-}
-@keyframes althing-active {
-  50% {
-    opacity: 0.65;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-althing-owned="top"] small,
-  button[data-althing-owned="sub-thread"] > .althing-sub-dot {
-    animation: none !important;
-  }
 }

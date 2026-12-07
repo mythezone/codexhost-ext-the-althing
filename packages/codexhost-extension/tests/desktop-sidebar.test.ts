@@ -3,6 +3,40 @@ import assert from "node:assert/strict";
 import { Script } from "node:vm";
 import { readFile } from "node:fs/promises";
 import { dom, mockUI, eventually, query, fireEvent, wait } from "./ui-host";
+
+function createHostDomMock(signal: AbortSignal) {
+  const marked = new Map<Element, Set<string>>();
+  return {
+    mount: (
+      e: Element,
+      p: Element,
+      key: "prepend" | "append" | "before" | "after" = "append",
+    ) => p[key](e),
+    mark: (target: Element, name: string) => {
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      const attr = `data-cx-the-althing-${name}`;
+      target.setAttribute(attr, "");
+      let set = marked.get(target);
+      if (!set) {
+        set = new Set();
+        marked.set(target, set);
+      }
+      set.add(attr);
+    },
+    unmark: (target: Element, name: string) => {
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      const attr = `data-cx-the-althing-${name}`;
+      target.removeAttribute(attr);
+      marked.get(target)?.delete(attr);
+    },
+    reclaim: () => {
+      for (const [el, attrs] of marked) {
+        for (const attr of attrs) el.removeAttribute(attr);
+      }
+      marked.clear();
+    },
+  };
+}
 test("Desktop classic entry coexists with thread tree, tracks geometry, yields to navigation and cleans up", async (t) => {
   dom(t);
   const h = mockUI();
@@ -57,13 +91,7 @@ test("Desktop classic entry coexists with thread tree, tracks geometry, yields t
     ...h.api,
     backend,
     assets: { readDataUrl: h.api.assets.readDataUrl },
-    dom: {
-      mount: (
-        e: Element,
-        p: Element,
-        key: "prepend" | "append" | "before" | "after" = "append",
-      ) => p[key](e),
-    },
+    dom: createHostDomMock(h.api.signal),
     sidebar: {
       observeRows: (fn: Function) => {
         subs++;
@@ -401,13 +429,7 @@ test("Embedded Codex Desktop (26.1120): top entry sits below New chat & Bot abov
     ...desktopApi,
     backend,
     assets: { readDataUrl: h.api.assets.readDataUrl },
-    dom: {
-      mount: (
-        e: Element,
-        p: Element,
-        key: "prepend" | "append" | "before" | "after" = "append",
-      ) => p[key](e),
-    },
+    dom: createHostDomMock(h.api.signal),
     sidebar: {
       observeRows: (fn: Function) => {
         fn([
@@ -689,13 +711,7 @@ test("Compact icon rail uses icon+badge only, swaps council main thread icon to 
     ...desktopApi,
     backend,
     assets: { readDataUrl: h.api.assets.readDataUrl },
-    dom: {
-      mount: (
-        e: Element,
-        p: Element,
-        key: "prepend" | "append" | "before" | "after" = "append",
-      ) => p[key](e),
-    },
+    dom: createHostDomMock(h.api.signal),
     sidebar: {
       observeRows: (fn: Function) => {
         fn([
@@ -741,30 +757,35 @@ test("Compact icon rail uses icon+badge only, swaps council main thread icon to 
     assert.equal(top.querySelector("small")?.textContent, "1");
     assert.equal(top.getAttribute("aria-label"), "议事厅 (1)");
 
-    // 2. Main council thread icon swapped to Althing emblem (native Host span untouched).
+    // 2. Main council thread keeps native agent-icon span intact and marks the row with host-managed attribute.
     const rowMain = document.querySelector<HTMLElement>("#row-main")!;
-    assert.equal(rowMain.dataset.althingMainThread, "council-1");
-    const althingIcon = rowMain.querySelector<HTMLElement>(
-      '[data-althing-owned="thread-icon"]',
+    assert.equal(rowMain.hasAttribute("data-cx-the-althing-main-thread"), true);
+    assert.equal(rowMain.querySelector('[data-althing-owned="thread-icon"]'), null);
+    const nativeAgentIcon = rowMain.querySelector("[data-codexhost-sidebar-agent-icon]")!;
+    assert.ok(nativeAgentIcon);
+    assert.equal(
+      nativeAgentIcon.nextElementSibling,
+      rowMain.querySelector("[data-thread-title-trigger]"),
     );
-    assert.ok(althingIcon?.querySelector("svg"));
-    assert.ok(rowMain.querySelector("[data-codexhost-sidebar-agent-icon]"));
 
     // 3. Top-level sub-agent row is folded; native-tree child & ordinary chat stay untouched.
     assert.equal(
-      document.querySelector<HTMLElement>("#li-sub-codex")!.dataset
-        .althingFoldedSubthread,
-      "true",
+      document
+        .querySelector<HTMLElement>("#li-sub-codex")!
+        .hasAttribute("data-cx-the-althing-folded-subthread"),
+      true,
     );
     assert.equal(
-      document.querySelector<HTMLElement>("#row-tree-child")!.dataset
-        .althingFoldedSubthread,
-      undefined,
+      document
+        .querySelector<HTMLElement>("#row-tree-child")!
+        .hasAttribute("data-cx-the-althing-folded-subthread"),
+      false,
     );
     assert.equal(
-      document.querySelector<HTMLElement>("#li-ordinary")!.dataset
-        .althingFoldedSubthread,
-      undefined,
+      document
+        .querySelector<HTMLElement>("#li-ordinary")!
+        .hasAttribute("data-cx-the-althing-folded-subthread"),
+      false,
     );
 
     // 4. Both councils under Study fold into ONE project Althing group (default collapsed, count = 2).
@@ -810,17 +831,20 @@ test("Compact icon rail uses icon+badge only, swaps council main thread icon to 
 
   // Dispose cleans up all main-thread & folded-subthread markers cleanly.
   assert.equal(
-    document.querySelector<HTMLElement>("#row-main")!.dataset.althingMainThread,
-    undefined,
+    document
+      .querySelector<HTMLElement>("#row-main")!
+      .hasAttribute("data-cx-the-althing-main-thread"),
+    false,
   );
   assert.equal(
     document.querySelector('[data-althing-owned="thread-icon"]'),
     null,
   );
   assert.equal(
-    document.querySelector<HTMLElement>("#li-sub-codex")!.dataset
-      .althingFoldedSubthread,
-    undefined,
+    document
+      .querySelector<HTMLElement>("#li-sub-codex")!
+      .hasAttribute("data-cx-the-althing-folded-subthread"),
+    false,
   );
 });
 
@@ -932,13 +956,7 @@ test("v1.7.1 Desktop: marks council sub-agents read by default and restores unna
     ...desktopApi,
     backend,
     assets: { readDataUrl: h.api.assets.readDataUrl },
-    dom: {
-      mount: (
-        e: Element,
-        p: Element,
-        key: "prepend" | "append" | "before" | "after" = "append",
-      ) => p[key](e),
-    },
+    dom: createHostDomMock(h.api.signal),
     sidebar: {
       observeRows: (fn: Function) => {
         fn([
@@ -969,15 +987,18 @@ test("v1.7.1 Desktop: marks council sub-agents read by default and restores unna
     // 1. All 3 council sub-agent rows (even historical ones not in sub_threads) are marked read by default.
     await eventually(
       () =>
-        document.querySelector<HTMLElement>("#row-unnamed-1")?.dataset
-          .althingCouncilSubthread === "true" &&
-        document.querySelector<HTMLElement>("#row-named")?.dataset
-          .althingCouncilSubthread === "true",
+        document
+          .querySelector<HTMLElement>("#row-unnamed-1")
+          ?.hasAttribute("data-cx-the-althing-council-subthread") &&
+        document
+          .querySelector<HTMLElement>("#row-named")
+          ?.hasAttribute("data-cx-the-althing-council-subthread"),
     );
     assert.equal(
-      document.querySelector<HTMLElement>("#row-other")!.dataset
-        .althingCouncilSubthread,
-      undefined,
+      document
+        .querySelector<HTMLElement>("#row-other")!
+        .hasAttribute("data-cx-the-althing-council-subthread"),
+      false,
     );
     assert.deepEqual(markedRead.sort(), [
       "thr-codex-placeholder-2",
@@ -985,15 +1006,23 @@ test("v1.7.1 Desktop: marks council sub-agents read by default and restores unna
       "thr-named-3",
     ]);
 
-    // 2. Batched RPC resolves exact titles from thread/read and applies them via CSS data attributes ONLY (zero child mutation!).
+    // 2. Batched RPC resolves exact titles from thread/read and applies them via host-managed markers + fallback title attribute ONLY (zero child mutation!).
     await eventually(
       () =>
         title1.dataset.althingFallbackTitle ===
           "Codex (替补 CodeBuddy) · A4.3 法务红队评审" &&
         title2.dataset.althingFallbackTitle === "Codex · 数据合规专家",
     );
-    assert.equal(title1.dataset.althingEmptyTitle, "empty");
-    assert.equal(title2.dataset.althingEmptyTitle, "placeholder");
+    assert.equal(title1.hasAttribute("data-cx-the-althing-empty-title"), true);
+    assert.equal(
+      title1.hasAttribute("data-cx-the-althing-placeholder-title"),
+      false,
+    );
+    assert.equal(
+      title2.hasAttribute("data-cx-the-althing-placeholder-title"),
+      true,
+    );
+    assert.equal(title2.hasAttribute("data-cx-the-althing-empty-title"), false);
     assert.equal(title1.textContent, "");
     assert.equal(title2.textContent, "Untitled");
     assert.equal(titleNamed.dataset.althingFallbackTitle, undefined);
@@ -1005,9 +1034,10 @@ test("v1.7.1 Desktop: marks council sub-agents read by default and restores unna
 
   // 3. Cleanup removes all subthread & fallback title attributes cleanly.
   assert.equal(
-    document.querySelector<HTMLElement>("#row-unnamed-1")!.dataset
-      .althingCouncilSubthread,
-    undefined,
+    document
+      .querySelector<HTMLElement>("#row-unnamed-1")!
+      .hasAttribute("data-cx-the-althing-council-subthread"),
+    false,
   );
   assert.equal(
     document.querySelector<HTMLElement>("#title-unnamed-1")!.dataset
@@ -1015,8 +1045,194 @@ test("v1.7.1 Desktop: marks council sub-agents read by default and restores unna
     undefined,
   );
   assert.equal(
-    document.querySelector<HTMLElement>("#title-unnamed-1")!.dataset
-      .althingEmptyTitle,
-    undefined,
+    document
+      .querySelector<HTMLElement>("#title-unnamed-1")!
+      .hasAttribute("data-cx-the-althing-empty-title"),
+    false,
   );
+});
+
+test("Coexists with codexhost agent-icon and sidebar-thread-tree toggle invariants with zero DOM ping-pong, handles fallback handoff, and aborts safely", async (t) => {
+  dom(t);
+  const h = mockUI();
+  const original = h.api.backend.invoke.bind(h.api.backend);
+  const baseCards = (await original(
+    "althing/topics/list",
+  )) as import("../src/frontend/types").Card[];
+  const items: typeof baseCards = [
+    {
+      ...baseCards[0],
+      id: "council-pingpong-1",
+      title: "PingPong Check 1",
+      status: "in_progress",
+      activeRunCount: 1,
+      projectCwd: "/projects/study",
+      projectLabel: "Study",
+      council_thread_id: "thr-pp-1",
+      sub_threads: [],
+    },
+    {
+      ...baseCards[0],
+      id: "council-pingpong-2",
+      title: "PingPong Check 2",
+      status: "in_progress",
+      activeRunCount: 0,
+      projectCwd: "/projects/study",
+      projectLabel: "Study",
+      council_thread_id: "thr-pp-2",
+      sub_threads: [],
+    },
+  ];
+  const backend = {
+    invoke: async (method: string, p: any) => {
+      if (method === "althing/topics/list") return items;
+      if (method === "althing/codexhost/projects") {
+        return {
+          projects: [{ cwd: "/projects/study", name: "Study" }],
+          total: 1,
+          nextOffset: null,
+        };
+      }
+      if (method === "althing/codexhost/threads") {
+        return {
+          threads: [
+            { threadId: "thr-pp-1", cwd: "/projects/study" },
+            { threadId: "thr-pp-2", cwd: "/projects/study" },
+          ],
+        };
+      }
+      if (method === "althing/events/since")
+        return { cursor: 0, events: [], activeRunCount: 1, runs: [] };
+      return original(method, p);
+    },
+  };
+
+  document.body.innerHTML = `
+    <aside>
+      <div data-app-action-sidebar-scroll>
+        <section id="proj-study">
+          <div id="study-header" data-sidebar-cycle-item role="button" aria-expanded="true"><span>Study</span></div>
+          <div role="list">
+            <div role="listitem">
+              <div id="row-pp-1" data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:thr-pp-1">
+                <button type="button" id="toggle-1" class="cxh-tree-toggle" data-codexhost-sidebar-tree-toggle="thr-pp-1"></button>
+                <span id="agent-1" data-codexhost-sidebar-agent-icon="codex"><svg></svg></span>
+                <div id="trigger-1" data-thread-title-trigger><span data-thread-title>PingPong Check 1</span></div>
+              </div>
+            </div>
+            <div role="listitem">
+              <div id="row-pp-2" data-app-action-sidebar-thread-row data-app-action-sidebar-thread-id="local:thr-pp-2" style="display: flex">
+                <div id="trigger-2" data-thread-title-trigger><span data-thread-title>PingPong Check 2</span></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </aside>
+  `;
+
+  const row1 = document.querySelector<HTMLElement>("#row-pp-1")!;
+  const row2 = document.querySelector<HTMLElement>("#row-pp-2")!;
+  const toggle1 = document.querySelector<HTMLElement>("#toggle-1")!;
+  let agent1 = document.querySelector<HTMLElement>("#agent-1")!;
+  const trigger1 = document.querySelector<HTMLElement>("#trigger-1")!;
+  const trigger2 = document.querySelector<HTMLElement>("#trigger-2")!;
+
+  let agentIconRebuilds = 0;
+  let toggleMoves = 0;
+
+  // Simulate codexhost renderer-sidebar-agent-icons + sidebar-thread-tree invariants concurrently.
+  const hostInvariantObserver = new MutationObserver(() => {
+    const icons = [...row1.querySelectorAll<HTMLElement>("[data-codexhost-sidebar-agent-icon]")];
+    if (icons.length !== 1 || icons[0].nextElementSibling !== trigger1) {
+      agentIconRebuilds++;
+      for (const i of icons) i.remove();
+      const next = document.createElement("span");
+      next.id = "agent-1";
+      next.setAttribute("data-codexhost-sidebar-agent-icon", "codex");
+      next.innerHTML = "<svg></svg>";
+      trigger1.before(next);
+      agent1 = next;
+    }
+    if (agent1.previousElementSibling !== toggle1) {
+      toggleMoves++;
+      agent1.before(toggle1);
+    }
+  });
+  hostInvariantObserver.observe(row1, { childList: true, subtree: true });
+
+  const domMock = createHostDomMock(h.api.signal);
+  const code = await readFile(
+    new URL("../dist/desktop/index.js", import.meta.url),
+    "utf8",
+  );
+  let definition: any;
+  new Script("(function(define){" + code + "\n})").runInThisContext()(
+    (d: any) => {
+      definition = d;
+    },
+  );
+  const { locale, onLocaleChange, ...desktopApi } = h.api;
+  const dispose = definition.activate({
+    ...desktopApi,
+    backend,
+    assets: { readDataUrl: h.api.assets.readDataUrl },
+    dom: domMock,
+    sidebar: {
+      observeRows: (fn: Function) => {
+        fn([
+          { threadId: "thr-pp-1", isLocal: true, element: row1 },
+          { threadId: "thr-pp-2", isLocal: true, element: row2 },
+        ]);
+        return () => {};
+      },
+    },
+    navigate: { openThread: async () => {} },
+    track: () => {},
+  });
+
+  try {
+    // Wait for initial mount & fallback on row2.
+    await eventually(
+      () =>
+        row1.hasAttribute("data-cx-the-althing-main-thread") &&
+        row2.hasAttribute("data-cx-the-althing-main-thread") &&
+        row2.querySelector('[data-althing-owned="thread-icon"]') !== null,
+    );
+    await wait(60);
+
+    // Zero ping-pong on row1!
+    assert.equal(agentIconRebuilds, 0);
+    assert.equal(toggleMoves, 0);
+    assert.equal(toggle1.nextElementSibling, agent1);
+    assert.equal(agent1.nextElementSibling, trigger1);
+    assert.equal(row1.querySelector('[data-althing-owned="thread-icon"]'), null);
+
+    // Fallback on row2 sits before trigger2 until codexhost inserts [data-codexhost-sidebar-agent-icon].
+    assert.equal(
+      row2.querySelector('[data-althing-owned="thread-icon"]')?.nextElementSibling,
+      trigger2,
+    );
+    const agent2 = document.createElement("span");
+    agent2.setAttribute("data-codexhost-sidebar-agent-icon", "codex");
+    agent2.innerHTML = "<svg></svg>";
+    trigger2.before(agent2);
+
+    // Once codexhost mounts agent2, the-althing removes fallback badge cleanly with zero loop.
+    await eventually(
+      () => row2.querySelector('[data-althing-owned="thread-icon"]') === null,
+    );
+    await wait(60);
+    assert.equal(agent2.nextElementSibling, trigger2);
+    assert.equal(agentIconRebuilds, 0);
+    assert.equal(toggleMoves, 0);
+  } finally {
+    hostInvariantObserver.disconnect();
+    // Aborting api.signal before dispose() must NOT throw AbortError from unmark().
+    h.controller.abort();
+    assert.doesNotThrow(() => dispose());
+    domMock.reclaim();
+  }
+  assert.equal(row1.hasAttribute("data-cx-the-althing-main-thread"), false);
+  assert.equal(row2.hasAttribute("data-cx-the-althing-main-thread"), false);
 });
