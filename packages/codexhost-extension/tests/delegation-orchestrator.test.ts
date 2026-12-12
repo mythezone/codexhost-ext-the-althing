@@ -8,7 +8,7 @@ import { Store } from "../src/backend/storage.ts";
 import { HarnessHealthTracker } from "../src/backend/harness-health.ts";
 import { recommendPanel } from "../src/backend/smart-panel.ts";
 import type { Agent } from "../src/shared/agents.ts";
-import { fixture, until } from "./helpers.ts";
+import { contribution, dispatch, fixture, until } from "./helpers.ts";
 import { mockHost } from "./mock-host.ts";
 import type { TestContext } from "node:test";
 
@@ -236,6 +236,48 @@ test("parallel opening, persisted progress, message fallback, thread continuatio
   } finally {
     await o.dispose();
   }
+});
+test("long councils fit the Host request limit without losing public IDs or stored evidence", async (t) => {
+  const { host, store, o, finishRun } = await setup(t);
+  t.after(() => o.dispose());
+  // Quotation marks expand twice in the nested JSON sent over HTTP.
+  const question = '问题"'.repeat(120_000);
+  const evidence = '数据"'.repeat(120_000);
+  await store.transaction("study", (c) => {
+    c.create("dispatch", { ...dispatch, prompt_full: question }, "s");
+    c.create("contribution", { ...contribution, full_content: evidence }, "s");
+  });
+  const synthesis = await o.moderate("synthesis", "study", { subAgendaId: "s" });
+  assert.equal((await finishRun(synthesis.id, "Shared conclusion")).status, "completed");
+  const start = host.routes("delegate/start")[0].body;
+  const fitsHost = (body: object) => {
+    const bytes = Buffer.byteLength(JSON.stringify(body));
+    assert.ok(bytes <= 2 * 1024 * 1024, `Host would reject ${bytes} bytes`);
+  };
+  fitsHost(start);
+  assert.ok(String(start.task).includes(JSON.stringify(evidence)));
+  await store.transaction("study", (c) => {
+    c.create("contribution", {
+      ...contribution,
+      id: "c2",
+      summary: "Minority view",
+      full_content: evidence,
+    }, "s");
+  });
+  const report = await o.moderate("report", "study", { prompt: "Compare sources" });
+  assert.equal((await finishRun(report.id, "Report")).status, "completed");
+  const sent = host.routes("thread/send")[0].body;
+  fitsHost(sent);
+  const message = String(sent.message);
+  assert.match(message, /Compare sources/);
+  assert.match(message, /Disclose this limitation/);
+  assert.match(message, /Shared conclusion/);
+  assert.match(message, /"id":"c2"/);
+  assert.match(message, /Minority view/);
+  assert.ok(!message.includes(JSON.stringify(evidence)));
+  const sub = (await store.load("study")).agendas[0].sub_agendas[0];
+  assert.equal(sub.contributions[1].full_content, evidence);
+  assert.equal(sub.dispatches[0].prompt_full, question);
 });
 test("sequential order, failure, cancellation and retry preserve a single outstanding slot", async (t) => {
   const { host, store, o, wait } = await setup(t, true);

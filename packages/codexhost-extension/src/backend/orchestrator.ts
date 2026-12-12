@@ -982,7 +982,7 @@ export class Orchestrator {
         c.get("dispatch", r.dispatchId).prompt_full
       );
     }
-    const t = hydrate(c.tree),
+    const t = hydrate(c.tree, false, false),
       agendas = t.agendas
         .filter((a) => !r.agendaId || a.id === r.agendaId)
         .map((a) => ({
@@ -1070,7 +1070,40 @@ export class Orchestrator {
               })),
           }),
     };
-    return [r.task, moderatorPrompt(r.kind, ctx)].filter(Boolean).join("\n\n");
+    // Reserve 16 KiB of the 2 MiB Host request for metadata around the escaped task.
+    const budget = 2 * 1024 * 1024 - 16 * 1024;
+    const subs = agendas.flatMap((a) => a.sub_agendas);
+    const render = (note?: string) => {
+      // Avoid materializing a multi-megabyte prompt when the raw text alone cannot fit.
+      let size = 0;
+      for (const sub of subs) {
+        for (const d of sub.dispatches) size += d.prompt_full.length;
+        for (const reply of sub.contributions) size += reply.full_content.length;
+        if (size > budget) return;
+      }
+      const task = [r.task, note, moderatorPrompt(r.kind, ctx)]
+        .filter(Boolean)
+        .join("\n\n");
+      if (Buffer.byteLength(JSON.stringify(task)) <= budget) return task;
+    };
+    const full = render();
+    if (full) return full;
+    for (const sub of subs)
+      for (const d of sub.dispatches) d.prompt_full = "";
+    const replies = render("Dispatch prompts are represented by their summaries.");
+    if (replies) return replies;
+    for (const sub of subs)
+      sub.contributions = sub.contributions.map((reply) => ({
+        ...reply,
+        full_content: "",
+      }));
+    const summaries = render(
+      "Only dispatch and response summaries are provided. Disclose this limitation and cite response IDs.",
+    );
+    if (summaries) return summaries;
+    throw Error(
+      "Moderator summaries exceed the Host request limit. Shorten the prompt or narrow the agenda scope.",
+    );
   }
   private async advance(tid: string, rid: string) {
     try {

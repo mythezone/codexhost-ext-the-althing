@@ -140,6 +140,8 @@ RPC の接頭辞は `althing/` です。リソースのフィールド名は sna
 | `archives/*, exports/*` | アーカイブの作成と一覧。`import-begin`、`import-chunk`、`import-commit` で分割インポートします。ZIP、単体 HTML、Markdown バンドルは 512 KiB ごとに取得します。 |
 | `operations/get, events/since, transfers/release` | `operationId` で完了を照会します。大きな JSON は base64 チャンクを結合して UTF-8 として読み、転送を解放します。イベントはカーソルで再取得し、履歴が欠けた場合は再読込します。 |
 
+司会者へのリクエストが Host の 2 MiB 制限に近づくと、まず討議の依頼文を要約に置き換えます。必要に応じて発言の要約と要点を使い、公開発言 ID と議案の結論を維持します。原文はローカルで引き続き閲覧できます。要約でも上限を超える場合は送信前に処理を停止します。
+
 <a id="contributing"></a>
 
 ## 貢献するには

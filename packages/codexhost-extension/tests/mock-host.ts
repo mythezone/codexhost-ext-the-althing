@@ -58,6 +58,7 @@ export async function mockHost(t: TestContext) {
       send({ error: { code: "UNAUTHORIZED" } }, 401);
       return;
     }
+    req.setEncoding("utf8");
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw),

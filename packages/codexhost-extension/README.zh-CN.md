@@ -157,6 +157,8 @@ npm run test:mobile
 | `archives/*, exports/*` | 创建与列出归档，使用 `import-begin`、`import-chunk`、`import-commit` 分块导入。按序下载每块 512 KiB 的 ZIP、独立 HTML 或 Markdown 包。 |
 | `operations/get, events/since, transfers/release` | 用 `operationId` 轮询后台回执。大型 JSON 按块解码 base64，拼成 UTF-8 并释放传输资源。用游标回放事件（附带实时 `runs` 状态快照），日志被截断时刷新。 |
 
+主持人请求接近 Host 的 2 MiB 上限时，议事厅先将派发任务的正文替换为摘要。必要时再使用专家发言的摘要和要点，保留公开发言 ID 与议程结论。本地仍可查看原文。若摘要仍然超限，议事厅会在发送请求前停止本次任务并提示原因。
+
 <a id="contributing"></a>
 
 ## 参与贡献

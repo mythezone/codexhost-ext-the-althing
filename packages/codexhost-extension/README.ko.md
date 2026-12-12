@@ -140,6 +140,8 @@ npm run test:mobile
 | `archives/*, exports/*` | 보관 파일을 만들고 목록을 조회합니다. `import-begin`, `import-chunk`, `import-commit`으로 가져오며 ZIP, HTML 및 Markdown은 512 KiB 단위로 내려받습니다. |
 | `operations/get, events/since, transfers/release` | `operationId`로 결과를 확인하고 대용량 JSON은 조각을 결합해 UTF-8로 읽은 다음 전송을 해제합니다. 커서 이후의 이벤트를 조회하고 기록이 잘리면 새로 고칩니다. |
 
+진행자 요청 크기가 Host의 2 MiB 제한에 가까워지면 먼저 토론 요청 원문을 요약으로 대체합니다. 필요한 경우 발언 요약과 핵심 사항을 사용하며 공개 발언 ID와 의제 결론은 유지합니다. 원문은 로컬에서 계속 볼 수 있습니다. 요약으로도 제한을 초과하면 요청을 보내기 전에 실행을 중단합니다.
+
 <a id="contributing"></a>
 
 ## 기여 방법

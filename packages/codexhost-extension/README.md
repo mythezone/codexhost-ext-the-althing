@@ -157,6 +157,8 @@ Every method uses the `althing/` prefix. Resource fields use snake_case, while R
 | `archives/*, exports/*` | Create and list archives. Import through `import-begin`, `import-chunk`, `import-commit`. Download numbered 512 KiB chunks for ZIP, standalone HTML or Markdown bundles. |
 | `operations/get, events/since, transfers/release` | Poll pending receipts by `operationId`. For large JSON results, assemble the base64 chunks as UTF-8 and release the transfer. Replay events from a cursor (including live `runs` progress snapshots) and refresh if the log was truncated. |
 
+When a moderator request approaches the Host’s 2 MiB limit, the extension first replaces dispatch prompts with summaries. If needed, it also uses response summaries and key points, retaining public response IDs and agenda conclusions. The full text stays available locally. If the summaries still exceed the budget, the run stops before sending the request.
+
 <details>
 <summary>RPC examples, orchestration and storage</summary>
 
